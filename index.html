@@ -161,6 +161,8 @@ label.l{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu
 .seg span{display:flex;align-items:center;justify-content:center;min-height:50px;border:2px solid var(--line);border-radius:6px;font:600 20px var(--f-d);letter-spacing:.06em;text-transform:uppercase;background:var(--panel2);cursor:pointer}
 .seg input:checked+span.go{background:var(--ok);border-color:var(--ok);color:#fff}
 .seg input:checked+span.no{background:var(--stop);border-color:var(--stop);color:#fff}
+.seg input:checked+span.sel{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+#pkTmDaySel label{min-width:0}#pkTmDaySel span{min-height:44px;font-size:13px;letter-spacing:.02em;padding:0 4px}
 .seg input:focus-visible+span{outline:3px solid var(--accent);outline-offset:2px}
 .status{padding:8px 12px;border-radius:6px;background:var(--panel2);font-size:13px}
 
@@ -486,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v162';
+const APP_V='plant-v163';
 const themeLbl=()=>({time:'🌗 Auto',light:'☀ Light',dark:'🌙 Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1770,28 +1772,47 @@ async function pkTimeAsk(id,key){
 function pkTimeDlg(id,key,who){
   const e=S.pk.docs[id]&&S.pk.docs[id].hours?S.pk.docs[id].hours[key]:null;if(!e)return;
   const old=$('#pkTmDlg');if(old)old.remove();
-  const m0=pkKeyMin(key),w=document.createElement('div');w.id='pkTmDlg';w.className='ovl';
-  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:340px"><h2>Change time</h2><div class="muted small" style="margin:0 0 8px">'+esc(RAW_T[id])+' · '+(e.v&&e.v.pallets!=null?esc(String(e.v.pallets))+' ctn':'')+'</div><div class="pktmr"><span>Old time</span><b class="mono">'+esc(hm(m0))+'</b></div><label class="l">New time<input type="time" id="pkTmNew" value="'+esc(hm(m0))+'"></label><div class="row" style="margin-top:10px"><button type="button" class="btn big" id="pkTmNo">Cancel</button><button type="button" class="btn pri big" id="pkTmYes">Save</button></div></div>';
+  const m0=pkKeyMin(key),baseDate=S.pk.date;
+  const dayLbl=dd=>{const d=parseYmd(addDays(baseDate,dd));return dd===0?'Same day':(d.getDate()+' '+MON[d.getMonth()]);};
+  const w=document.createElement('div');w.id='pkTmDlg';w.className='ovl';
+  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:360px"><h2>Change time</h2><div class="muted small" style="margin:0 0 8px">'+esc(RAW_T[id])+' · '+(e.v&&e.v.pallets!=null?esc(String(e.v.pallets))+' ctn':'')+'</div><div class="pktmr"><span>Old</span><b class="mono">'+esc(hm(m0))+' · '+esc(baseDate)+'</b></div>'+
+    '<label class="l">Date<div class="seg" id="pkTmDaySel">'+[-1,0,1].map(dd=>'<label><input type="radio" name="pkTmDay" value="'+dd+'"'+(dd===0?' checked':'')+'><span class="sel">'+esc(dayLbl(dd))+'</span></label>').join('')+'</div></label>'+
+    '<label class="l">New time<input type="time" id="pkTmNew" value="'+esc(hm(m0))+'"></label><div class="row" style="margin-top:10px"><button type="button" class="btn big" id="pkTmNo">Cancel</button><button type="button" class="btn pri big" id="pkTmYes">Save</button></div></div>';
   document.body.appendChild(w);
   const done=()=>{w.remove();document.removeEventListener('keydown',kd);},kd=ev=>{if(ev.key==='Escape')done();};
   document.addEventListener('keydown',kd);$('#pkTmNo').onclick=done;
   const ti=$('#pkTmNew');if(ti){ti.focus();}
   $('#pkTmYes').onclick=async()=>{
     const tv=ti.value;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(tv)){toast('Type a valid time.',true);return;}
-    const t=Number(tv.slice(0,2))*60+Number(tv.slice(3,5));if(t===m0){toast('The time is the same. Change it or press Cancel.',true);return;}
-    if(S.pk.date===pkToday()&&!e.gr){
-      const nw=new Date(),anchor=e.at?new Date(e.at):nw;
-      let best=null,bestDiff=Infinity;
-      [-1,0,1].forEach(dd=>{const c=new Date(anchor.getFullYear(),anchor.getMonth(),anchor.getDate()+dd,Math.floor(t/60),t%60,0,0);const diff=Math.abs(c-anchor);if(diff<bestDiff){bestDiff=diff;best=c;}});
-      if(best.getTime()>nw.getTime()+60000){toast('That time has not happened yet.',true);return;}
+    const t=Number(tv.slice(0,2))*60+Number(tv.slice(3,5));
+    const dayOff=Number((w.querySelector('input[name="pkTmDay"]:checked')||{}).value||0);
+    const targetDate=addDays(baseDate,dayOff);
+    if(t===m0&&dayOff===0){toast('The time is the same. Change it or press Cancel.',true);return;}
+    if(!e.gr&&targetDate>=pkToday()){
+      const p=targetDate.split('-').map(Number),cand=new Date(p[0],p[1]-1,p[2],Math.floor(t/60),t%60,0,0);
+      if(cand.getTime()>Date.now()+60000){toast('That time has not happened yet.',true);return;}
     }
-    const hrs=(S.pk.docs[id]&&S.pk.docs[id].hours)||{};let sec=t*60+(Number(key.slice(1))%60||0);while(hrs['s'+sec]&&'s'+sec!==key)sec++;
-    const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
-    const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:(e.tEdit&&e.tEdit.from)||hm(m0),to:hm(nm)}});
-    if(!e.gr)obj.shift=shiftOf(Math.floor(nm/60));
     $('#pkTmYes').disabled=true;
-    try{await writeEntry(id,S.pk.date,nk,obj,null);await writeEntry(id,S.pk.date,key,null,null);if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();toast(RAW_T[id]+' time changed '+hm(m0)+' → '+hm(nm)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);}
-    catch(er){toast(dbErr(er),true);$('#pkTmYes').disabled=false;}
+    try{
+      if(dayOff===0){
+        const hrs=(S.pk.docs[id]&&S.pk.docs[id].hours)||{};let sec=t*60+(Number(key.slice(1))%60||0);while(hrs['s'+sec]&&'s'+sec!==key)sec++;
+        const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
+        const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:(e.tEdit&&e.tEdit.from)||hm(m0),to:hm(nm)}});
+        if(!e.gr)obj.shift=shiftOf(Math.floor(nm/60));
+        await writeEntry(id,baseDate,nk,obj,null);await writeEntry(id,baseDate,key,null,null);
+        if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();
+        toast(RAW_T[id]+' time changed '+hm(m0)+' → '+hm(nm)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);
+      }else{
+        let tgtHrs={};try{const snap=await S.db.doc('logs/'+id+'_'+targetDate).get();tgtHrs=(snap&&snap.exists&&snap.data()&&snap.data().hours)||{};}catch(e4){}
+        let sec=t*60+(Number(key.slice(1))%60||0);while(tgtHrs['s'+sec])sec++;
+        const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
+        const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:hm(m0)+' · '+baseDate,to:hm(nm)+' · '+targetDate}});
+        if(!e.gr)obj.shift=shiftOf(Math.floor(nm/60));
+        await writeEntry(id,targetDate,nk,obj,null);await writeEntry(id,baseDate,key,null,null);
+        if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();
+        toast(RAW_T[id]+' moved to '+targetDate+' '+hm(nm)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);
+      }
+    }catch(er){toast(dbErr(er),true);$('#pkTmYes').disabled=false;}
   };
 }
 async function pkDelStop(id,key){
