@@ -273,6 +273,9 @@ details.d>summary{cursor:pointer;font:600 20px var(--f-d);text-transform:upperca
 .ntline .btn{flex:none;height:42px;padding:0 18px;border-radius:999px;border:0;background:#1e9e4a;color:#fff;font-weight:700;font-size:15px;white-space:nowrap}
 
 .ntline.due{background:linear-gradient(90deg,color-mix(in srgb,var(--bad) 16%,var(--panel)),var(--panel))}.pkcol .ntline{display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center}.pkcol .ntline .dot{align-self:start;margin-top:5px}.pkcol .ntline .tx{grid-column:2/4}.pkcol .ntline .tm{grid-column:2;justify-self:start}.pkcol .ntline .btn{grid-column:3}.rawban{display:block;width:auto;max-width:100%;text-align:left;margin:0 0 8px;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:transparent!important;font-weight:600;font-size:13px;line-height:1.3;cursor:pointer}.rawban:before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:currentColor;margin-right:8px}.rawban{color:var(--muted,#8a9aa0)}.rawban.ok{border-color:var(--ok);color:var(--ok)}.rawban.warn{border-color:#d9a21b;color:#d9a21b}.rawban.bad{border-color:var(--bad);color:var(--bad)}.rawban.none{display:none}.pkmsg{border:0;background:transparent;font-size:16px;padding:0 4px;cursor:pointer}
+.pklockrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 8px}.pklockrow .rawban{margin:0}.pklockrow:has(.rawban.none){justify-content:flex-end}
+.pklockbtn{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;min-height:0;border-radius:999px;border:1px solid var(--line);background:transparent;font-weight:600;font-size:13px;line-height:1.3;cursor:pointer;color:var(--mut)}.pklockbtn:hover{border-color:var(--accent);color:var(--accent)}
+.pklockchip{display:inline-flex;align-items:center;gap:8px;padding:5px 6px 5px 12px;border-radius:999px;font-size:13px;font-weight:600;background:var(--warnbg);color:var(--warn)}.pklockchip .btn{min-height:0;height:24px;padding:0 10px;font-size:11px}
 .ntblk{width:min(440px,94vw);padding:0;overflow:hidden;border:1px solid var(--line);border-radius:22px;background:var(--panel);box-shadow:0 24px 60px rgba(0,0,0,.5)}
 .ntb-h{display:flex;gap:14px;align-items:center;padding:18px 20px 8px}.ntb-h b{font-size:19px;display:block}.ntb-h .small{color:var(--mut);margin-top:2px}.ntb-h>div:nth-child(2){flex:1;min-width:0}
 .ntb-ico{position:relative;flex:none;width:46px;height:46px;border-radius:14px;background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad);display:grid;place-items:center;font:800 24px var(--f-d)}.ntb-ico:after{content:'';position:absolute;inset:-5px;border-radius:18px;border:2px solid color-mix(in srgb,var(--bad) 35%,transparent)}
@@ -483,7 +486,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v161';
+const APP_V='plant-v162';
 const themeLbl=()=>({time:'🌗 Auto',light:'☀ Light',dark:'🌙 Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1314,7 +1317,7 @@ setInterval(()=>{
   if(S.view==='raw'&&S.raw){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;paintRawStatus();if(rawReady()&&!$('#dlg'))paintRawLock();}
   try{const rt=rawToday();if(S.rawTd!==rt){const od=S.rawTd;S.rawTd=rt;if(od&&S.view==='raw'&&S.raw&&S.raw.date===od&&!adminEff()&&!RAWL.some(a=>S.raw.dirty[a])){S.raw.date=rt;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.x={};const inf=rawInfo(rt);if(inf){const k=rawSlots().findIndex(q=>q.s===inf.sl.s);if(k>=0)S.raw.sel=k;}subRaw();rawRefresh();}}}catch(e){}
   if(S.view==='home')paintRawCard();
-  if(S.view==='packm')paintRawBan();
+  if(S.view==='packm'){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;paintRawBan();if(!$('#dlg')&&!$('#pkTmDlg'))paintPkLock();}
   if(S.view==='area')paintDieBox();
   if(S.view==='packm'&&S.pk&&!$('#dlg')&&!$('#pkStop'))PKL.forEach(id=>{if(!S.pk.dirty[id]){paintPkList(id);const m=$('#pkf_'+id+' [data-pm]'),e=S.pk.docs[id]?pkEntry(id):null;if(m&&e){const l=editLeft(e);m.className='status '+(l>0?'ok':'bad');m.textContent=l>0?'Saved by '+e.by+'. You can change it for '+left5(l)+' more.':'Saved by '+e.by+'. Locked: only a shift leader can change it now.';}}});
   if(S.view==='lab'&&S.lab){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;if(S.date!==S.today&&!adminEff()){S.date=S.today;S.lab.edit={};S.lab.dirty={};subLab();}LABS.forEach(id=>{if(!S.lab.dirty[id])paintLabList(id);});}
@@ -1562,18 +1565,24 @@ const pkTop=()=>!!(S.dev&&S.dev.place==='pack'&&!adminEff());
 function renderPk(){
   S.pkTd=pkToday();S.pk={date:pkToday(),prev:{},docs:{pack_mac:null,pack_spa:null},edit:{pack_mac:null,pack_spa:null},dirty:{pack_mac:false,pack_spa:false}};
   $('#main').innerHTML='<div class="card hcard pkhead"><div class="pkho" id="pko_pack_mac"></div><div class="pkhc">'+(pkTop()?'':'<div class="daychip" id="pkWhen"></div>')+'<div class="pkhsw">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'"'+(adminEff()?'':' min="'+addDays(pkToday(),-3)+'"')+'></label>':'<div class="seg" id="pkTog"><button type="button" class="btn sm pri" data-d="today">Today</button><button type="button" class="btn sm" data-d="yday">Yesterday</button></div>')+'</div></div><div class="pkho r" id="pko_pack_spa"></div></div>'+
-   '<button type="button" class="rawban none" id="rawBan"></button><div id="pinMsg"></div><div class="pkgrid">'+PKL.map(id=>'<section class="pkcol" id="pkc_'+id+'"><h3 class="rawh '+pkCls(id)+'" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>'+RAW_T[id]+'</span><span class="pkhr"><button type="button" class="pkstopi" data-pst aria-label="Stopped" title="Line stopped"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button><span class="pkcl" id="pkcl_'+id+'"></span></span></h3><div id="pkn_'+id+'"></div><div class="card" id="pkf_'+id+'"></div><div class="card"><h3>Entries on this date</h3><div id="pkr_'+id+'" class="tscroll"></div></div><div id="pkm_'+id+'"></div></section>').join('')+'</div>'+
+   '<div class="pklockrow"><button type="button" class="rawban none" id="rawBan"></button><div id="pkLock"></div></div><div id="pinMsg"></div><div class="pkgrid">'+PKL.map(id=>'<section class="pkcol" id="pkc_'+id+'"><h3 class="rawh '+pkCls(id)+'" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>'+RAW_T[id]+'</span><span class="pkhr"><button type="button" class="pkstopi" data-pst aria-label="Stopped" title="Line stopped"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button><span class="pkcl" id="pkcl_'+id+'"></span></span></h3><div id="pkn_'+id+'"></div><div class="card" id="pkf_'+id+'"></div><div class="card"><h3>Entries on this date</h3><div id="pkr_'+id+'" class="tscroll"></div></div><div id="pkm_'+id+'"></div></section>').join('')+'</div>'+
    '<section class="card slim" id="issueBox"><button type="button" class="btn big" id="isOpen" style="width:100%">Report a problem to maintenance</button></section>';
   paintPkTop();
   const dt=$('#pkDt');if(dt)dt.onchange=e=>{const v=e.target.value;if(!v)return;S.pk.date=v;pkReset();subPk();};
   $$('#pkTog button').forEach(b=>b.onclick=()=>{const v=b.dataset.d==='yday'?addDays(pkToday(),-1):pkToday();if(S.pk.date===v)return;S.pk.date=v;$$('#pkTog button').forEach(x=>x.classList.toggle('pri',x===b));pkReset();subPk();});
   $('#isOpen').onclick=()=>openIssModal(null);
   $('#rawBan').onclick=()=>{if($('#rawBan').dataset.open==='1')go('raw');};
-  PKL.forEach(id=>paintPkForm(id));subPk();paintPinMsg();paintPkNotices();paintRawBan();
+  PKL.forEach(id=>paintPkForm(id));subPk();paintPinMsg();paintPkNotices();paintRawBan();paintPkLock();
 }
 function paintPkTop(){
   const host=$('#pkTopDay');if(!host||!S.pk)return;
   host.innerHTML='<div class="daychip" id="pkWhen"><small>Production day</small><b>'+esc(S.pk.date)+'</b></div>';
+}
+function paintPkLock(){
+  const row=$('#pkLock');if(!row)return;
+  row.innerHTML=(!leaderActive())?'<button type="button" class="pklockbtn" id="pkUnlock">Shift leader: unlock</button>':(unlockOn()?'<span class="pklockchip">Unlocked by '+esc(S.unlock.name)+' · <span id="pkLeft">'+Math.ceil((S.unlock.exp-Date.now())/1000)+'s</span><button type="button" class="btn sm" id="pkLockNow">Lock</button></span>':'<span class="pklockchip">Admin unlocked</span>');
+  const ub=$('#pkUnlock',row);if(ub)ub.onclick=async()=>{const L=await ask({title:'Shift leader',msg:'Enter a shift leader password to allow editing times and values on this screen. It locks again by itself after 1 minute without use, or when you press Lock.',pw:true,leaderOnly:true,ok:'Unlock'});if(!L)return;S.unlock={id:L.id,name:L.name,leader:true,exp:Date.now()+UNLOCK_IDLE};paintPkLock();PKL.forEach(id=>paintPkList(id));};
+  const lb=$('#pkLockNow',row);if(lb)lb.onclick=()=>{S.unlock=null;paintPkLock();PKL.forEach(id=>paintPkList(id));};
 }
 const pkGrace=()=>{const n=Math.round(Number(S.cfg&&S.cfg.pkGraceMin));return n>0?Math.min(n,180):0;};
 const pkInWin=()=>{const g=pkGrace();if(!g)return false;const n=new Date(),m=n.getHours()*60+n.getMinutes(),st=dayStart()*60;return m>=st&&m<st+g;};
@@ -1735,7 +1744,7 @@ function paintPkList(id){
     const canE=!ro&&(adminEff()||leaderActive()||unlockOn()||editLeft(e)>0);const cls=(canE?'clk':'')+(e.run===false?' stp':'')+(S.pk.edit[id]===x.k?' sel':'');
     if(e.run===false)return '<tr class="'+cls+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+'</td><td colspan="2"><span class="chip bad" title="'+esc(e.why||'')+'">Stopped · '+(e.down||0)+' min</span> <span class="mono stt">'+esc(stopTimes(e))+'</span>'+nt+'</td><td>'+by+(ro?'':((editLeft(e)>0||adminEff()||leaderActive()||unlockOn())?'<button type="button" class="delstop" data-k="'+esc(x.k)+'" aria-label="Delete stoppage record">🗑</button>':''))+'</td><td class="n"></td></tr>';
     const c=num(v.pallets);if(c!=null)tot+=c;
-    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(!ro&&(gapShort(gaps[x.k])||adminEff())?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
+    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(!ro&&(gapShort(gaps[x.k])||adminEff())?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&leaderActive()?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
   const pvRow=pv?'<tr class="pkprev" title="Last reading of the day before. Not counted."><td class="mono">'+hm(pv.min)+'</td><td class="mono">'+fmtN(num((pv.e.v||{}).pallets))+'</td><td>'+esc(pkBrand((pv.e.v||{}).ptype))+'</td><td><span class="chip">yesterday</span></td><td class="n"></td></tr>':'';
   el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Time</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="5" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
   el.querySelectorAll('.delstop').forEach(b=>b.onclick=ev=>{ev.stopPropagation();(b.classList.contains('delgap')?pkDelGap:pkDelStop)(id,b.dataset.k);});
@@ -1770,7 +1779,12 @@ function pkTimeDlg(id,key,who){
   $('#pkTmYes').onclick=async()=>{
     const tv=ti.value;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(tv)){toast('Type a valid time.',true);return;}
     const t=Number(tv.slice(0,2))*60+Number(tv.slice(3,5));if(t===m0){toast('The time is the same. Change it or press Cancel.',true);return;}
-    if(S.pk.date===pkToday()&&!e.gr){const nw=new Date();if(om(t)>om(nw.getHours()*60+nw.getMinutes())+1){toast('That time has not happened yet.',true);return;}}
+    if(S.pk.date===pkToday()&&!e.gr){
+      const nw=new Date(),anchor=e.at?new Date(e.at):nw;
+      let best=null,bestDiff=Infinity;
+      [-1,0,1].forEach(dd=>{const c=new Date(anchor.getFullYear(),anchor.getMonth(),anchor.getDate()+dd,Math.floor(t/60),t%60,0,0);const diff=Math.abs(c-anchor);if(diff<bestDiff){bestDiff=diff;best=c;}});
+      if(best.getTime()>nw.getTime()+60000){toast('That time has not happened yet.',true);return;}
+    }
     const hrs=(S.pk.docs[id]&&S.pk.docs[id].hours)||{};let sec=t*60+(Number(key.slice(1))%60||0);while(hrs['s'+sec]&&'s'+sec!==key)sec++;
     const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
     const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:(e.tEdit&&e.tEdit.from)||hm(m0),to:hm(nm)}});
