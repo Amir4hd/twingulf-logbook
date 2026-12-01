@@ -488,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v164';
+const APP_V='plant-v165';
 const themeLbl=()=>({time:'🌗 Auto',light:'☀ Light',dark:'🌙 Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1793,16 +1793,22 @@ function pkTimeDlg(id,key,who){
       if(cand.getTime()>Date.now()+60000){toast('That time has not happened yet.',true);return;}
     }
     $('#pkTmYes').disabled=true;
+    const hasBatch=typeof S.db.batch==='function';
     try{
       if(dayOff===0){
         const hrs=(S.pk.docs[id]&&S.pk.docs[id].hours)||{};let sec=t*60+(Number(key.slice(1))%60||0);while(hrs['s'+sec]&&'s'+sec!==key)sec++;
         const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
         const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:(e.tEdit&&e.tEdit.from)||hm(m0),to:hm(nm)}});
         if(!e.gr)obj.shift=shiftOf(Math.floor(nm/60));
-        const ref=S.db.doc('logs/'+id+'_'+baseDate),batch=S.db.batch();
-        batch.set(ref,{area:id,date:baseDate,hours:{[nk]:obj}},{merge:true});
-        if(nk!==key)batch.update(ref,{hours:{[key]:null}});
-        await batch.commit();
+        const path='logs/'+id+'_'+baseDate;
+        if(hasBatch){
+          const batch=S.db.batch();
+          batch.set(path,{area:id,date:baseDate,hours:{[nk]:obj}},{merge:true});
+          if(nk!==key)batch.update(path,{hours:{[key]:null}});
+          await batch.commit();
+        }else{
+          await writeEntry(id,baseDate,nk,obj,null);if(nk!==key)await writeEntry(id,baseDate,key,null,null);
+        }
         if(S.pk.docs[id]&&S.pk.docs[id].hours){if(nk!==key)S.pk.docs[id].hours[key]=null;S.pk.docs[id].hours[nk]=obj;}
         if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();
         toast(RAW_T[id]+' time changed '+hm(m0)+' → '+hm(nm)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);
@@ -1812,10 +1818,15 @@ function pkTimeDlg(id,key,who){
         const nk='s'+sec,nm=Math.floor(sec/60),iso=new Date().toISOString();
         const obj=Object.assign({},e,{tEdit:{by:who.name||'Admin',at:iso,from:hm(m0)+' · '+baseDate,to:hm(nm)+' · '+targetDate}});
         if(!e.gr)obj.shift=shiftOf(Math.floor(nm/60));
-        const tgtRef=S.db.doc('logs/'+id+'_'+targetDate),srcRef=S.db.doc('logs/'+id+'_'+baseDate),batch=S.db.batch();
-        batch.set(tgtRef,{area:id,date:targetDate,hours:{[nk]:obj}},{merge:true});
-        batch.update(srcRef,{hours:{[key]:null}});
-        await batch.commit();
+        const tgtPath='logs/'+id+'_'+targetDate,srcPath='logs/'+id+'_'+baseDate;
+        if(hasBatch){
+          const batch=S.db.batch();
+          batch.set(tgtPath,{area:id,date:targetDate,hours:{[nk]:obj}},{merge:true});
+          batch.update(srcPath,{hours:{[key]:null}});
+          await batch.commit();
+        }else{
+          await writeEntry(id,targetDate,nk,obj,null);await writeEntry(id,baseDate,key,null,null);
+        }
         if(S.pk.docs[id]&&S.pk.docs[id].hours)S.pk.docs[id].hours[key]=null;
         if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();
         toast(RAW_T[id]+' moved to '+targetDate+' '+hm(nm)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);

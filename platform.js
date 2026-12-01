@@ -41,7 +41,14 @@
     get:async(o)=>wrapSnap(await (o?c.get(o):c.get())),onSnapshot:(n,e)=>c.onSnapshot(x=>n(wrapSnap(x)),e||(()=>{})),
     doc:id=>wrapDoc(id?c.doc(id):c.doc()),
     add:async d=>{const r=c.doc();w(r.set(clean(d)));return wrapDoc(r);}});
-  const db={doc:p=>wrapDoc(fs.doc(p)),collection:p=>wrapQ(fs.collection(p)),serverTime:'$$SERVER_TIME$$'};
+  // Atomic multi-document writes (e.g. moving a log entry from one day's document to another).
+  // Paths in, not wrapped doc objects, to keep this usable the same way from app code as db.doc()/db.collection().
+  const wrapBatch=()=>{const b=fs.batch();return {
+    set:(path,d,opts)=>{b.set(fs.doc(path),clean(d),opts||{merge:true});},
+    update:(path,d)=>{b.set(fs.doc(path),clean(d),{merge:true});},
+    delete:path=>{b.delete(fs.doc(path));},
+    commit:()=>w(b.commit())};};
+  const db={doc:p=>wrapDoc(fs.doc(p)),collection:p=>wrapQ(fs.collection(p)),batch:wrapBatch,serverTime:'$$SERVER_TIME$$'};
   let ready=null;
   function signedIn(){
     if(ready)return ready;
