@@ -488,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v167';
+const APP_V='plant-v168';
 const themeLbl=()=>({time:'🌗 Auto',light:'☀ Light',dark:'🌙 Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1746,10 +1746,10 @@ function paintPkList(id){
     const by='<b class="pkby">'+nmH(e.by,1)+'</b>'+(e.editedBy?' <span class="edi" title="Edited by '+esc(e.editedBy)+'">✎</span>':'')+chip(e);
     const nt=e.note?' <button type="button" class="pkmsg" data-note="'+esc(x.k)+'" aria-label="Read comment">✉</button>':'';
     const lead=!!(S.dev&&S.dev.place==='all');
-    const canE=!ro&&!lead&&(adminEff()||leaderActive()||unlockOn()||editLeft(e)>0);const cls=(canE?'clk':'')+(e.run===false?' stp':'')+(S.pk.edit[id]===x.k?' sel':'');
-    if(e.run===false)return '<tr class="'+cls+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+'</td><td colspan="2"><span class="chip bad" title="'+esc(e.why||'')+'">Stopped · '+(e.down||0)+' min</span> <span class="mono stt">'+esc(stopTimes(e))+'</span>'+nt+'</td><td>'+by+(ro||lead?'':((editLeft(e)>0||adminEff()||leaderActive()||unlockOn())?'<button type="button" class="delstop" data-k="'+esc(x.k)+'" aria-label="Delete stoppage record">🗑</button>':''))+'</td><td class="n"></td></tr>';
+    const canE=!ro&&!lead&&(adminEff()||leaderActive()||unlockOn()||editLeft(e)>0);const canDel=!ro&&!lead&&(adminEff()||editLeft(e)>0);const cls=(canE?'clk':'')+(e.run===false?' stp':'')+(S.pk.edit[id]===x.k?' sel':'');
+    if(e.run===false)return '<tr class="'+cls+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+'</td><td colspan="2"><span class="chip bad" title="'+esc(e.why||'')+'">Stopped · '+(e.down||0)+' min</span> <span class="mono stt">'+esc(stopTimes(e))+'</span>'+nt+'</td><td>'+by+(canDel?'<button type="button" class="delstop" data-k="'+esc(x.k)+'" aria-label="Delete stoppage record">🗑</button>':'')+'</td><td class="n"></td></tr>';
     const c=num(v.pallets);if(c!=null)tot+=c;
-    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canE?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all'))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
+    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canDel?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all'))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
   const pvRow=pv?'<tr class="pkprev" title="Last reading of the day before. Not counted."><td class="mono">'+hm(pv.min)+'</td><td class="mono">'+fmtN(num((pv.e.v||{}).pallets))+'</td><td>'+esc(pkBrand((pv.e.v||{}).ptype))+'</td><td><span class="chip">yesterday</span></td><td class="n"></td></tr>':'';
   el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Time</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="5" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
   el.querySelectorAll('.delstop').forEach(b=>b.onclick=ev=>{ev.stopPropagation();(b.classList.contains('delgap')?pkDelGap:pkDelStop)(id,b.dataset.k);});
@@ -1839,19 +1839,18 @@ function pkTimeDlg(id,key,who){
 }
 async function pkDelStop(id,key){
   if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: production is edited on the packaging tablet.',true);
-  const e=S.pk.docs[id]&&S.pk.docs[id].hours?S.pk.docs[id].hours[key]:null,ov=adminEff()||leaderActive()||unlockOn();
-  if(!ov&&!(e&&editLeft(e)>0)){toast('The delete time has passed. Ask a shift leader.',true);return;}
+  const e=S.pk.docs[id]&&S.pk.docs[id].hours?S.pk.docs[id].hours[key]:null;
+  if(!adminEff()&&!(e&&editLeft(e)>0)){toast('The delete time has passed. Only an admin can delete it now.',true);return;}
   const who=await ask({title:'Delete this stoppage record?',msg:'The stoppage record will be removed from the log. This cannot be undone.',pw:true,ok:'Yes, delete'});if(!who)return;
-  if(!(who.leader||(e&&editLeft(e)>0&&sameP(who,e)))){toast('Only the operator who saved it can delete it, and only within '+editMin()+' minutes.',true);return;}
+  if(!(adminEff()||(e&&editLeft(e)>0&&sameP(who,e)))){toast('Only the operator who saved it can delete it, and only within '+editMin()+' minutes.',true);return;}
   try{await writeEntry(id,S.pk.date,key,null,null);toast('Stoppage record deleted by '+(who.name||'Admin'));}catch(e2){toast(dbErr(e2),true);}
 }
 async function pkDelGap(id,key){
   if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: production is edited on the packaging tablet.',true);
   const e=S.pk.docs[id]&&S.pk.docs[id].hours?S.pk.docs[id].hours[key]:null;if(!e)return;
-  const ov=adminEff()||leaderActive()||unlockOn();
-  if(!ov&&!(editLeft(e)>0)){toast('The delete time has passed. Ask a shift leader.',true);return;}
+  if(!adminEff()&&!(editLeft(e)>0)){toast('The delete time has passed. Only an admin can delete it now.',true);return;}
   const who=await ask({title:'Delete this reading?',msg:'This reading will be removed from the log. This cannot be undone.',pw:true,ok:'Yes, delete'});if(!who)return;
-  if(!(who.leader||(editLeft(e)>0&&sameP(who,e)))){toast('Only the operator who saved it can delete it, and only within '+editMin()+' minutes.',true);return;}
+  if(!(adminEff()||(editLeft(e)>0&&sameP(who,e)))){toast('Only the operator who saved it can delete it, and only within '+editMin()+' minutes.',true);return;}
   try{await writeEntry(id,S.pk.date,key,null,null);toast('Reading deleted by '+(who.name||'Admin'));}catch(e2){toast(dbErr(e2),true);}
 }
 async function pkSave(id,stop){
