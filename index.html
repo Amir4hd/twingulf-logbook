@@ -276,7 +276,7 @@ details.d>summary{cursor:pointer;font:600 20px var(--f-d);text-transform:upperca
 
 .ntline.due{background:linear-gradient(90deg,color-mix(in srgb,var(--bad) 16%,var(--panel)),var(--panel))}.pkcol .ntline{display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center}.pkcol .ntline .dot{align-self:start;margin-top:5px}.pkcol .ntline .tx{grid-column:2/4}.pkcol .ntline .tm{grid-column:2;justify-self:start}.pkcol .ntline .btn{grid-column:3}.rawban{display:block;width:auto;max-width:100%;text-align:left;margin:0 0 8px;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:transparent!important;font-weight:600;font-size:13px;line-height:1.3;cursor:pointer}.rawban:before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:currentColor;margin-right:8px}.rawban{color:var(--muted,#8a9aa0)}.rawban.ok{border-color:var(--ok);color:var(--ok)}.rawban.warn{border-color:#d9a21b;color:#d9a21b}.rawban.bad{border-color:var(--bad);color:var(--bad)}.rawban.none{display:none}.pkmsg{border:0;background:transparent;font-size:16px;padding:0 4px;cursor:pointer}
 .pklockrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 8px}.pklockrow .rawban{margin:0}.pklockrow:has(.rawban.none){justify-content:flex-end}
-.pklockbtn{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;min-height:0;border-radius:999px;border:1px solid var(--line);background:transparent;font-weight:600;font-size:13px;line-height:1.3;cursor:pointer;color:var(--mut)}.pklockbtn:hover{border-color:var(--accent);color:var(--accent)}
+.pklockbtn{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;min-height:0;border-radius:999px;border:1px solid var(--bad);background:var(--badbg);font-weight:700;font-size:13px;line-height:1.3;cursor:pointer;color:var(--bad)}.pklockbtn:hover{border-color:var(--accent);color:var(--accent);background:var(--accentbg)}
 .pklockchip{display:inline-flex;align-items:center;gap:8px;padding:5px 6px 5px 12px;border-radius:999px;font-size:13px;font-weight:600;background:var(--warnbg);color:var(--warn)}.pklockchip .btn{min-height:0;height:24px;padding:0 10px;font-size:11px}
 .ntblk{width:min(440px,94vw);padding:0;overflow:hidden;border:1px solid var(--line);border-radius:22px;background:var(--panel);box-shadow:0 24px 60px rgba(0,0,0,.5)}
 .ntb-h{display:flex;gap:14px;align-items:center;padding:18px 20px 8px}.ntb-h b{font-size:19px;display:block}.ntb-h .small{color:var(--mut);margin-top:2px}.ntb-h>div:nth-child(2){flex:1;min-width:0}
@@ -488,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v165';
+const APP_V='plant-v166';
 const themeLbl=()=>({time:'🌗 Auto',light:'☀ Light',dark:'🌙 Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1566,7 +1566,7 @@ const pkBrand=t=>String(t==null?'–':t).replace(/^(MACARONI|SPAGHETTI)\s*-\s*/,
 const pkTop=()=>!!(S.dev&&S.dev.place==='pack'&&!adminEff());
 function renderPk(){
   S.pkTd=pkToday();S.pk={date:pkToday(),prev:{},docs:{pack_mac:null,pack_spa:null},edit:{pack_mac:null,pack_spa:null},dirty:{pack_mac:false,pack_spa:false}};
-  $('#main').innerHTML='<div class="card hcard pkhead"><div class="pkho" id="pko_pack_mac"></div><div class="pkhc">'+(pkTop()?'':'<div class="daychip" id="pkWhen"></div>')+'<div class="pkhsw">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'"'+(adminEff()?'':' min="'+addDays(pkToday(),-3)+'"')+'></label>':'<div class="seg" id="pkTog"><button type="button" class="btn sm pri" data-d="today">Today</button><button type="button" class="btn sm" data-d="yday">Yesterday</button></div>')+'</div></div><div class="pkho r" id="pko_pack_spa"></div></div>'+
+  $('#main').innerHTML='<div class="card hcard pkhead"><div class="pkho" id="pko_pack_mac"></div><div class="pkhc">'+(pkTop()?'':'<div class="daychip" id="pkWhen"></div>')+'<div class="pkhsw">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'"'+(adminEff()?'':' min="'+addDays(pkToday(),-3)+'"')+'></label>':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'" min="'+addDays(pkToday(),-7)+'"></label>':'<div class="seg" id="pkTog"><button type="button" class="btn sm pri" data-d="today">Today</button><button type="button" class="btn sm" data-d="yday">Yesterday</button></div>'))+'</div></div><div class="pkho r" id="pko_pack_spa"></div></div>'+
    '<div class="pklockrow"><button type="button" class="rawban none" id="rawBan"></button><div id="pkLock"></div></div><div id="pinMsg"></div><div class="pkgrid">'+PKL.map(id=>'<section class="pkcol" id="pkc_'+id+'"><h3 class="rawh '+pkCls(id)+'" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>'+RAW_T[id]+'</span><span class="pkhr"><button type="button" class="pkstopi" data-pst aria-label="Stopped" title="Line stopped"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button><span class="pkcl" id="pkcl_'+id+'"></span></span></h3><div id="pkn_'+id+'"></div><div class="card" id="pkf_'+id+'"></div><div class="card"><h3>Entries on this date</h3><div id="pkr_'+id+'" class="tscroll"></div></div><div id="pkm_'+id+'"></div></section>').join('')+'</div>'+
    '<section class="card slim" id="issueBox"><button type="button" class="btn big" id="isOpen" style="width:100%">Report a problem to maintenance</button></section>';
   paintPkTop();
@@ -1582,6 +1582,7 @@ function paintPkTop(){
 }
 function paintPkLock(){
   const row=$('#pkLock');if(!row)return;
+  if(S.dev&&S.dev.place==='all'){row.innerHTML='';return;}
   row.innerHTML=(!leaderActive())?'<button type="button" class="pklockbtn" id="pkUnlock">Shift leader: unlock</button>':(unlockOn()?'<span class="pklockchip">Unlocked by '+esc(S.unlock.name)+' · <span id="pkLeft">'+Math.ceil((S.unlock.exp-Date.now())/1000)+'s</span><button type="button" class="btn sm" id="pkLockNow">Lock</button></span>':'<span class="pklockchip">Admin unlocked</span>');
   const ub=$('#pkUnlock',row);if(ub)ub.onclick=async()=>{const L=await ask({title:'Shift leader',msg:'Enter a shift leader password to allow editing times and values on this screen. It locks again by itself after 1 minute without use, or when you press Lock.',pw:true,leaderOnly:true,ok:'Unlock'});if(!L)return;S.unlock={id:L.id,name:L.name,leader:true,exp:Date.now()+UNLOCK_IDLE};paintPkLock();PKL.forEach(id=>paintPkList(id));};
   const lb=$('#pkLockNow',row);if(lb)lb.onclick=()=>{S.unlock=null;paintPkLock();PKL.forEach(id=>paintPkList(id));};
@@ -1592,7 +1593,7 @@ const pkWinLeft=()=>{const n=new Date();return dayStart()*60+pkGrace()-(n.getHou
 const pkToday=()=>pdate(new Date());
 const pkYdayOpen=()=>!!(S.pk&&pkInWin()&&S.pk.date===addDays(pkToday(),-1));
 const pkShiftNow=()=>pkYdayOpen()?shiftOf((dayStart()+23)%24):shiftOf(new Date().getHours());
-const pkRo=()=>!adminEff()&&S.pk.date!==pkToday()&&!pkYdayOpen();
+const pkRo=()=>{if(S.dev&&S.dev.place==='all')return false;return !adminEff()&&S.pk.date!==pkToday()&&!pkYdayOpen();};
 function pkReset(){S.pk.prev={};S.pk.docs={pack_mac:null,pack_spa:null};S.pk.edit={pack_mac:null,pack_spa:null};S.pk.dirty={pack_mac:false,pack_spa:false};PKL.forEach(id=>{paintPkForm(id);paintPkList(id);});}
 const pkShiftNames=()=>S.cfg.shifts.slice().sort((a,b)=>ordH(a.start)-ordH(b.start)).map(s=>s.name);
 const pkAtTxt=iso=>{const d=new Date(iso);if(isNaN(d))return '';const t=pad(d.getHours())+':'+pad(d.getMinutes());return d.toDateString()===new Date().toDateString()?t:d.getDate()+'/'+(d.getMonth()+1)+' '+t;};
@@ -1688,6 +1689,7 @@ function pkLastType(id){
 function paintPkForm(id){
   const box=$('#pkf_'+id);if(!box||!S.pk)return;
   const a=area(id),e=pkEntry(id),v=(e&&e.v)||{},pp=a.params.find(p=>p.id==='pallets'),pt=a.params.find(p=>p.id==='ptype');
+  if(S.dev&&S.dev.place==='all'){box.innerHTML='<div class="status">Shift leader tablet: view only. Production is filled on the packaging tablet.</div>';const hs0=$('#pkc_'+id+' [data-pst]');if(hs0)hs0.disabled=true;const h0=$('#pkc_'+id+' [data-pn]');if(h0)h0.remove();return;}
   if(pkRo()){box.innerHTML='<div class="status">Yesterday: read only.</div>';const hs0=$('#pkc_'+id+' [data-pst]');if(hs0)hs0.disabled=true;const h0=$('#pkc_'+id+' [data-pn]');if(h0)h0.remove();return;}
   const ptv=e&&e.run!==false?v.ptype:(e?v.ptype:pkLastType(id));
   const l=e?editLeft(e):0;
@@ -1746,7 +1748,7 @@ function paintPkList(id){
     const canE=!ro&&(adminEff()||leaderActive()||unlockOn()||editLeft(e)>0);const cls=(canE?'clk':'')+(e.run===false?' stp':'')+(S.pk.edit[id]===x.k?' sel':'');
     if(e.run===false)return '<tr class="'+cls+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+'</td><td colspan="2"><span class="chip bad" title="'+esc(e.why||'')+'">Stopped · '+(e.down||0)+' min</span> <span class="mono stt">'+esc(stopTimes(e))+'</span>'+nt+'</td><td>'+by+(ro?'':((editLeft(e)>0||adminEff()||leaderActive()||unlockOn())?'<button type="button" class="delstop" data-k="'+esc(x.k)+'" aria-label="Delete stoppage record">🗑</button>':''))+'</td><td class="n"></td></tr>';
     const c=num(v.pallets);if(c!=null)tot+=c;
-    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(!ro&&adminEff()?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&leaderActive()?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
+    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(!ro&&adminEff()?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all'))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
   const pvRow=pv?'<tr class="pkprev" title="Last reading of the day before. Not counted."><td class="mono">'+hm(pv.min)+'</td><td class="mono">'+fmtN(num((pv.e.v||{}).pallets))+'</td><td>'+esc(pkBrand((pv.e.v||{}).ptype))+'</td><td><span class="chip">yesterday</span></td><td class="n"></td></tr>':'';
   el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Time</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="5" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
   el.querySelectorAll('.delstop').forEach(b=>b.onclick=ev=>{ev.stopPropagation();(b.classList.contains('delgap')?pkDelGap:pkDelStop)(id,b.dataset.k);});
@@ -1849,6 +1851,7 @@ async function pkDelGap(id,key){
 }
 async function pkSave(id,stop){
   if(!S.db)return toast('No database connection.',true);
+  if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: production is filled on the packaging tablet.',true);
   if(pkRo())return toast('Yesterday is read only.',true);
   const a=area(id),box=$('#pkf_'+id),e0=pkEntry(id),run=!stop;
   const cin=rawCtl2(box,id,'pallets'),tin=rawCtl2(box,id,'ptype');
@@ -2077,6 +2080,7 @@ function paintRawForm(){
 function rawPerm(){
   const sl=rawSlots()[S.raw.sel],L=leaderActive();
   if(!S.canWrite)return {can:false,cls:'bad',msg:'You can view this logbook but not save readings.'};
+  if(S.dev&&S.dev.place==='all')return {can:false,cls:'bad',msg:'Shift leader tablet: view only. Raw materials are entered on the packaging tablet.'};
   if(S.raw.date>rawToday())return {can:false,cls:'bad',msg:'This day has not started yet.'};
   const ts=rawSlotState(sl,S.raw.date);
   let normal;
@@ -2192,9 +2196,10 @@ function renderLab(){
   S.lab={docs:{},edit:{},dirty:{}};
   $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between"><div><h2>Lab Moisture · timed entries</h2><div class="muted small">The time is recorded automatically when you save · <span id="labWhen"></span></div></div>'+(adminEff()?'<label class="l" style="width:190px">Date<input type="date" id="labDt" value="'+S.date+'" max="'+S.today+'"></label>':'<div class="labnav" id="labTog"><button type="button" class="btn sm" data-b="1" aria-label="Previous day">‹</button><b class="labdl" id="labDl"></b><button type="button" class="btn sm" data-b="-1" aria-label="Next day">›</button></div>')+'</div></div>'+
    '<div id="pinMsg"></div><div class="labgrid">'+LABS.map(id=>'<section class="labcol" id="lc_'+id+'"><h3 class="labh">'+LAB_T[id]+'</h3><div class="card" id="lf_'+id+'"></div><div class="card"><div class="labeh"><h3>Entries on this date</h3><span class="chip labavg" id="la_'+id+'" hidden></span></div><div id="lr_'+id+'" class="tscroll"></div></div></section>').join('')+'</div>';
+  const labBackMax=()=>lhOn()?30:(S.dev&&S.dev.place==='all'?7:2);
   const labBack=()=>Math.max(0,Math.round((parseYmd(S.today)-parseYmd(S.date))/864e5));
-  const labNavPaint=()=>{const n=labBack(),l=$('#labDl');if(l)l.textContent=n===0?'Today':n===1?'Yesterday':n+' days ago';$$('#labTog button').forEach(x=>{const nb=labBack()+Number(x.dataset.b);x.disabled=nb<0||nb>(lhOn()?30:2);});};
-  $$('#labTog button').forEach(b=>b.onclick=()=>{const nb=labBack()+Number(b.dataset.b);if(nb<0||nb>(lhOn()?30:2))return;S.date=addDays(S.today,-nb);S.lab.edit={};S.lab.dirty={};labNavPaint();LABS.forEach(id=>paintLabForm(id));subLab();});
+  const labNavPaint=()=>{const n=labBack(),l=$('#labDl');if(l)l.textContent=n===0?'Today':n===1?'Yesterday':n+' days ago';$$('#labTog button').forEach(x=>{const nb=labBack()+Number(x.dataset.b);x.disabled=nb<0||nb>labBackMax();});};
+  $$('#labTog button').forEach(b=>b.onclick=()=>{const nb=labBack()+Number(b.dataset.b);if(nb<0||nb>labBackMax())return;S.date=addDays(S.today,-nb);S.lab.edit={};S.lab.dirty={};labNavPaint();LABS.forEach(id=>paintLabForm(id));subLab();});
   labNavPaint();
   const dt=$('#labDt');if(dt)dt.onchange=e=>{const v=e.target.value;if(!v)return;S.date=v;S.lab.edit={};S.lab.dirty={};subLab();};
   LABS.forEach(id=>paintLabForm(id));subLab();paintPinMsg();
@@ -2217,6 +2222,7 @@ async function labHeadUnlock(){
 function paintLabForm(id){
   const box=$('#lf_'+id);if(!box||!S.lab)return;
   const a=area(id),e=labEntry(id),v=(e&&e.v)||{};
+  if(S.dev&&S.dev.place==='all'){box.innerHTML='<div class="status">Shift leader tablet: view only. Lab readings are entered on the lab tablet.</div>';return;}
   if(labRo()){box.innerHTML='<div class="status">'+esc(S.date)+': read only. Go to Today to enter a reading.</div><div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-lhu>\ud83d\udd13 Lab head: unlock editing</button></div>';const ub=$('[data-lhu]',box);if(ub)ub.onclick=labHeadUnlock;return;}
   box.innerHTML='<div class="labfs">'+a.params.map(p=>fieldHTML(p,v[p.id])).join('')+'</div><label class="l">Notes<input type="text" class="lnote" placeholder="Optional" value="'+esc(e?e.note||'':'')+'"></label><div class="status" data-lm></div><div class="row"><button type="button" class="btn pri big" data-ls>'+(e?'Save changes':'Save')+'</button>'+(e?'<button type="button" class="btn big" data-ln>New entry</button>':'')+'</div>';
   box.dataset.npscope='1';numPadAttach(box);
@@ -2253,6 +2259,7 @@ async function labDel(id,key){
 }
 async function labSave(id){
   if(!S.db)return toast('No database connection.',true);
+  if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: lab readings are entered on the lab tablet.',true);
   const a=area(id),box=$('#lf_'+id),e0=labEntry(id);
   const zone=($('select[data-p=zone]',box).value||'').trim(),rin=$('input[data-p=result]',box),res=num(rin.value);
   const bad=[];
@@ -2326,6 +2333,7 @@ function openRmChoose(){
   $$('button[data-m]',w).forEach(b=>b.onclick=()=>{w.remove();S.rm.edit=null;openRmForm(b.dataset.m,null);});
 }
 function openRmForm(m,er){
+  if(S.dev&&S.dev.place==='all'){toast('Shift leader tablet: lab tests are entered on the lab tablet.',true);return;}
   const ev=(er&&er.e.v)||{},kind=er?(ev.kind||'batch'):S.rm.kind;
   S.rm.fm=m;S.rm.fk=kind;
   const sup=[];(S.rm.rows||[]).forEach(r=>{const n=r.e.v&&r.e.v.supplier;if(n&&sup.indexOf(n)<0)sup.push(n);});
@@ -2373,6 +2381,7 @@ function paintRmList(){
 function rmCollect(box){const o={};$$('[data-r]',box).forEach(i=>{o[i.dataset.r]=i.value;});return o;}
 async function rmSave(){
   if(!S.db)return toast('No database connection.',true);
+  if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: lab tests are entered on the lab tablet.',true);
   const box=$('#rmDlg'),m=S.rm.fm,o=rmCollect(box),er=rmEdRow();
   const sup=(o.supplier||'').trim(),vals={};
   rmRes(m).concat(rmGr(m)).forEach(r=>{vals[r[0]]=r[3]==='text'?((o[r[0]]||'').trim()||null):num(o[r[0]]);});
@@ -2449,6 +2458,7 @@ async function loadCk(){
 }
 const ckEdRow=()=>{const ed=S.ck&&S.ck.edit;return ed&&S.ck.rows?S.ck.rows.find(r=>r.date===ed.date&&r.k===ed.k)||null:null;};
 function openCkForm(er){
+  if(S.dev&&S.dev.place==='all'){toast('Shift leader tablet: cooking tests are entered on the lab tablet.',true);return;}
   const ev=(er&&er.e.v)||{};
   const old=$('#ckDlg');if(old)old.remove();
   const sup=(k)=>{const a=[];(S.ck.rows||[]).forEach(r=>{const n=r.e.v&&r.e.v[k];if(n&&a.indexOf(n)<0)a.push(n);});return a;};
@@ -2565,6 +2575,7 @@ function paintCkList(){
 }
 async function ckSave(){
   if(!S.db)return toast('No database connection.',true);
+  if(S.dev&&S.dev.place==='all')return toast('Shift leader tablet: cooking tests are entered on the lab tablet.',true);
   const box=$('#ckDlg'),er=ckEdRow(),o={};
   $$('[data-r]',box).forEach(i=>{o[i.dataset.r]=i.value;});
   const inp={},txt=['product','lot','flourSup','semoSup'];
@@ -2899,7 +2910,7 @@ function renderArea(){
   const legend=a.timed?'':'<div class="strip" id="strip" style="margin-top:14px"></div>';
   $('#main').innerHTML=
    '<div class="card hcard"><div class="row hhead" style="justify-content:space-between;align-items:flex-start"><div>'+(a.timed?'':'<div class="eyebrow">Hourly reading</div>')+'<div class="row" style="gap:12px;flex-wrap:wrap"><h2>'+esc(a.name)+(a.timed?' · timed entries':'')+'</h2>'+(isLineTog(a)?'<span class="row" id="lineCtl" style="gap:8px;flex-wrap:wrap"></span>':'')+'</div><div class="muted small" id="whenLine"></div></div>'+(DIE_LINES.indexOf(a.id)>=0?'<div id="dieBox" class="diehead"></div>':'')+
-   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div>'+(prHrOn()&&PRESS3.indexOf(a.id)>=0?'<div id="prDots" class="prdots"></div>':'')+'</div>'))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
+   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>':'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div>'+(prHrOn()&&PRESS3.indexOf(a.id)>=0?'<div id="prDots" class="prdots"></div>':'')+'</div>')))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
    '<div id="pinMsg"></div>'+noticeBoxHTML(a)+
    
    (!hasCard(a)?'':'<section class="card" id="hourCard"><div class="ebar" id="eBar"></div><div id="hourView"></div></section>')+
@@ -3219,6 +3230,7 @@ function curEntry(a){return S.day&&S.day.hours?(a.timed?(S.editKey?S.day.hours[S
 function perm(){
   const a=area(S.areaId),e=curEntry(a),L=adminEff()||leaderActive();
   if(!S.canWrite)return {can:false,cls:'bad',msg:'You can view this logbook but not save readings.'};
+  if(S.dev&&S.dev.place==='all')return {can:false,cls:'bad',msg:'Shift leader tablet: view only. Readings are entered on the operator tablet.'};
   {const lo=lineLocked(a)?lineOpen(a.id):null;if(lo)return {can:false,cls:'bad',msg:'Line stopped since '+dlbl(lo.from)+'. Data entry is off. Press Running (above) when production restarts.'};}
   let normal;
   if(!a.timed){
@@ -3878,6 +3890,7 @@ function paintNotices(){
   const hist=S.notices.filter(n=>n.to===S.areaId&&!ntOpen(n)&&!ntDeleted(n)&&ntKeep(n)).sort((a,b)=>(a.ts<b.ts?1:-1)).slice(0,4);
   const mh=$('#msgHist');if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages from press · arrived</h3>'+hist.map(n=>'<div class="ntsent done">From press: '+ntLine(n)+' · sent by '+nmH(n.by)+' '+esc(ntWhen(n.ts))+ntSeenArr(n)+'</div>').join('')+'</section>':'';
   $$('button[data-nid]',el).forEach(b=>b.onclick=async()=>{
+    if(S.dev&&S.dev.place==='all'){toast('Shift leader tablet: reply from the packaging tablet.',true);return;}
     const n=list.find(x=>x.id===b.dataset.nid);
     const who=await ask({title:'Has the product arrived?',msg:n?ntText(n):'',pw:true,ok:'Yes, arrived'});if(!who)return;
     try{await S.db.doc('notices/'+b.dataset.nid).update({status:'arrived',arrivedBy:who.name,arrivedAt:new Date().toISOString()});toast('Marked as arrived.');}catch(e){toast(dbErr(e),true);}});
