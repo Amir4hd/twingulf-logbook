@@ -85,7 +85,7 @@ export async function onRequestPost({ request, env }) {
   const oldPw = String(body.oldPassword || '');
   const newPw = String(body.newPassword || '');
   if (!/^\d+$/.test(oldPw)) return json(400, { error: 'The old password is not correct.' });
-  if (!/^\d+$/.test(newPw) || newPw.length < 5) return json(400, { error: 'New password needs at least 5 digits, numbers only.' });
+  if (!/^\d{5,6}$/.test(newPw)) return json(400, { error: 'New password must be 5 or 6 digits.' });
   if (newPw === oldPw) return json(400, { error: 'The new password must be different from the old one.' });
 
   let tok;
