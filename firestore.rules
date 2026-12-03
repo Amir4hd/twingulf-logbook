@@ -57,7 +57,12 @@ service cloud.firestore {
     match /presence/{id} { allow read, write: if signedIn(); }
     match /sessions/{id} { allow read, write: if signedIn(); }
 
-    // ===================== Twin Gulf Logistics (unchanged) =====================
+    // My Workspace (Logistics): private tasks and lists, only the owner's own account can read or write them
+    match /lg_ws/{uid}/{doc=**} { allow read, write: if request.auth != null && request.auth.uid == uid; }
+
+    // ===================== Twin Gulf Logistics =====================
+    // KEEP THIS FILE THE SAME IN BOTH REPOS (twingulf-logbook and twingulf-logistics): both apps share one Firebase project,
+    // so publishing either copy replaces the rules for both. Logbook part above, Logistics part below.
     // Admin = the same admins list as the factory system. Storekeeper = an account with an email starting with "store"
     // and an active record in lg_users. Factory tablet accounts have no access to logistics data.
     function lgUser() { return get(/databases/$(database)/documents/lg_users/$(request.auth.uid)).data; }
@@ -75,22 +80,25 @@ service cloud.firestore {
     match /lg_orders/{id}   { allow read: if lgAny(); allow write: if isAdmin(); }
     match /lg_owner/{id}    { allow read, write: if isAdmin(); }
     match /lg_users/{uid}   { allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid); allow write: if isAdmin(); }
-    // Production, dispatch, blend and downtime: the admin, or a storekeeper given that permission, within the day window.
-    match /lg_days/{d} {
-      allow read: if lgAny();
-      allow write: if isAdmin() || (lgStore() && lgUser().canProd == true && lgDayOpen(d));
+    // All daily figures (production, dispatch, receipts, issues, wastage, fuel) are entered by the admin only.
+    match /lg_days/{d}  { allow read: if lgAny(); allow write: if isAdmin(); }
+    match /lg_store/{d} { allow read: if lgAny(); allow write: if isAdmin(); }
+    // Stock counts: the storekeeper sends a count sheet and may change or delete it for the hours set by the admin
+    // (Settings → countEditHours, 24 if not set), while it is still waiting. The admin decides.
+    function lgEditH() {
+      let p = /databases/$(database)/documents/lg_config/settings;
+      return exists(p) ? int(get(p).data.get('countEditHours', 24)) : 24;
     }
-    // Receipts, issues, wastage and fuel: the admin, or the storekeeper within the day window. Only the admin deletes.
-    match /lg_store/{d} {
-      allow read: if lgAny();
-      allow create, update: if isAdmin() || (lgStore() && lgDayOpen(d));
-      allow delete: if isAdmin();
+    function lgOwnOpenCount() {
+      return lgStore() && resource.data.uid == request.auth.uid && resource.data.status == 'pending'
+        && request.time < resource.data.at + duration.value(lgEditH(), 'h');
     }
-    // Stock counts and correction requests: the storekeeper sends them, the admin decides.
     match /lg_counts/{id} {
       allow read: if lgAny();
-      allow create: if lgAny() && request.resource.data.status == 'pending';
-      allow update, delete: if isAdmin();
+      allow create: if lgAny() && request.resource.data.status == 'pending' && request.resource.data.uid == request.auth.uid;
+      allow update: if isAdmin() || (lgOwnOpenCount() && request.resource.data.status == 'pending'
+        && request.resource.data.uid == resource.data.uid && request.resource.data.at == resource.data.at);
+      allow delete: if isAdmin() || lgOwnOpenCount();
     }
     match /lg_requests/{id} {
       allow read: if lgAny();
