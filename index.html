@@ -488,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v170';
+const APP_V='plant-v171';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5801,11 +5801,14 @@ function myPwDlg(){
     if(!/^\d+$/.test(p1)||p1.length<5){err('New password needs at least 5 digits, numbers only.');return;}
     if(p1!==p2){err('The two new passwords are not the same.');return;}
     if(p1===oldPw){err('The new password must be different from the old one.');return;}
-    const used=await pwUsed(p1,found.id);
-    if(used){err('The system won\'t accept this password. Please choose another.');return;}
-    const salt=newSalt(),hash=await hashPw(salt,p1),id=found.id;
-    const ok=await opsWrite(l=>{const x=l.find(y=>y.id===id);if(x){x.salt=salt;x.hash=hash;}});
-    if(ok){w.remove();toast('Password changed.');}
+    const y=$('#mpYes');y.disabled=true;const prevLbl=y.textContent;y.textContent='Changing…';
+    try{
+      await S.user.changeMyPassword(oldPw,p1);
+      w.remove();toast('Password changed.');
+    }catch(e){
+      err(e&&e.message?e.message:'The server refused the change.');
+      y.disabled=false;y.textContent=prevLbl;ready();
+    }
   };
   setTimeout(()=>{const i=$('#mpOld');if(i)i.focus();},10);
 }
