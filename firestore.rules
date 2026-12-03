@@ -25,6 +25,9 @@ service cloud.firestore {
     // The shift leader tablet account may change the operators list (operators, passwords, active). Only the admin console assigns leaders in practice.
     function isLeaderAcct() { return signedIn() && request.auth.token.email != null && request.auth.token.email.lower().matches('(shiftleader|leader|shift)[^@]*@.*'); }
     match /config/operators { allow write: if isLeaderAcct() && ok(); }
+    // Password-change history (who changed which password, and when), shown to the admin only. Admin write
+    // already comes from the generic config/{id} rule above; this lets the shift leader account log entries too.
+    match /config/pwHistory { allow write: if isLeaderAcct() && ok(); }
 
     // Sanctions (employee list, codes and sanction letters): only the admin and the shift leader account can read. Only the admin can change the employee list and codes. The admin and shift leader can add sanctions; only the admin can delete them for good (the app hides deleted ones).
     function isHrAcct() { return isAdmin() || (isLeaderAcct() && ok()); }

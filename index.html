@@ -488,7 +488,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v172';
+const APP_V='plant-v173';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5768,6 +5768,30 @@ async function opsWrite(mut){
   try{await S.db.doc('config/operators').set({list});return true;}catch(e){toast(dbErr(e),true);return false;}
 }
 const pwUsed=async(pw,exceptId)=>{for(const q of OP()){if(q.id===exceptId)continue;if(q.hash&&await hashPw(q.salt,pw)===q.hash)return q;}return null;};
+/* Password-change history (admin-only, shown in Operators and passwords > History). Logged client-side here for
+   changes made from the admin panel; self-service changes are logged server-side in /api/change-my-password. */
+async function pwLog(name,by){
+  try{
+    const d=S.db.doc('config/pwHistory');
+    let list=[];
+    try{const s=await d.get();if(s.exists)list=(s.data()&&s.data().list)||[];}catch(e){}
+    list.unshift({name,by,when:new Date().toISOString()});
+    if(list.length>200)list.length=200;
+    await d.set({list});
+  }catch(e){}
+}
+function opsHistHTML(){
+  if(!S.pwHist){
+    if(!S.pwHistLoading){
+      S.pwHistLoading=true;
+      (S.db?S.db.doc('config/pwHistory').get():Promise.resolve(null)).then(s=>{S.pwHist=(s&&s.exists&&s.data().list)||[];S.pwHistLoading=false;const h=$('#opHost');if(h)opsPanel(h,true);}).catch(()=>{S.pwHist=[];S.pwHistLoading=false;const h=$('#opHost');if(h)opsPanel(h,true);});
+    }
+    return '<div class="muted" style="padding:16px 0">Loading…</div>';
+  }
+  if(!S.pwHist.length)return '<div class="empty">No password changes recorded yet.</div>';
+  const fmt=iso=>{const d=new Date(iso);if(isNaN(d))return esc(String(iso));return esc(d.toLocaleString());};
+  return '<div class="oplist">'+S.pwHist.map(r=>'<div class="opr"><div class="oid"><b class="nm">'+nmH(r.name||'?')+'</b><div class="muted small">Changed by '+nmH(r.by||'?')+' · '+fmt(r.when)+'</div></div></div>').join('')+'</div>';
+}
 function myPwDlg(){
   const old=$('#dlg');if(old)old.remove();
   const w=document.createElement('div');w.id='dlg';w.className='ovl';
@@ -5874,7 +5898,14 @@ function opsPanel(host,adm){
     if(!adm&&(o.leader||o.labHead))return '<div class="opr'+(off?' off':'')+'" data-id="'+esc(o.id)+'">'+head+'<span class="olock">'+LOCK+'Managed by the admin</span></div>';
     return '<div class="opr'+(off?' off':'')+'" data-id="'+esc(o.id)+'">'+head+'<div class="oact"><button type="button" class="btn sm" data-act="pw">'+KEY+' Password</button>'+'<select class="opsel" aria-label="More actions for '+esc(o.name)+'"><option value="">More…</option>'+(adm?'<option value="ren">Rename</option>'+OPR.filter(q=>q[0]!==roleOf(o)).map(q=>'<option value="role_'+q[0]+'">Role: '+esc(q[1])+'</option>').join('')+'':'')+'<option value="act">'+(off?'Make active':'Make inactive')+'</option></select><button type="button" class="btn sm bad ico" data-act="del" title="Remove" aria-label="Remove">'+TRASH+'</button></div></div>';
   }).join('');
-  host.innerHTML='<section class="card opcard"><div class="ophd"><div><h2>Operators and passwords</h2><p class="muted small">'+(adm?(S.opsDraft?'Changes are kept here until you press Save operators at the bottom. ':'Every change saves straight away. ')+'You are signed in as admin, so no shift leader approval is needed.':'Every change needs a shift leader password. Changing a password asks for the old password first. Shift leaders can only be changed by the admin.')+'</p></div><button type="button" class="btn pri" id="opAdd">+ Add operator</button></div><div class="ostats"><span><b>'+L.length+'</b> operators</span><span><b>'+nAct+'</b> active</span><span><b>'+nLead+'</b> shift leaders</span><span><b>'+nLab+'</b> lab heads</span><span><b>'+nTech+'</b> technicians</span></div><div id="opPage" class="oplist">'+(rows||'<div class="empty">No operators yet.</div>')+'</div></section>';
+  const view=adm?(S.opsView||'list'):'list';
+  if(view==='hist'){
+    host.innerHTML='<section class="card opcard"><div class="ophd"><div><h2>Password change history</h2><p class="muted small">Who changed which password, and when. Most recent first.</p></div><button type="button" class="btn" id="opHistBack">Back</button></div>'+opsHistHTML()+'</section>';
+    $('#opHistBack').onclick=()=>{S.opsView='list';opsPanel(host,adm);};
+    return;
+  }
+  host.innerHTML='<section class="card opcard"><div class="ophd"><div><h2>Operators and passwords</h2><p class="muted small">'+(adm?(S.opsDraft?'Changes are kept here until you press Save operators at the bottom. ':'Every change saves straight away. ')+'You are signed in as admin, so no shift leader approval is needed.':'Every change needs a shift leader password. Changing a password asks for the old password first. Shift leaders can only be changed by the admin.')+'</p></div><div class="row" style="flex:none">'+(adm?'<button type="button" class="btn" id="opHistBtn">History</button>':'')+'<button type="button" class="btn pri" id="opAdd">+ Add operator</button></div></div><div class="ostats"><span><b>'+L.length+'</b> operators</span><span><b>'+nAct+'</b> active</span><span><b>'+nLead+'</b> shift leaders</span><span><b>'+nLab+'</b> lab heads</span><span><b>'+nTech+'</b> technicians</span></div><div id="opPage" class="oplist">'+(rows||'<div class="empty">No operators yet.</div>')+'</div></section>';
+  if(adm)$('#opHistBtn').onclick=()=>{S.opsView='hist';opsPanel(host,adm);};
   const pwRules=async(v,id,oldOk)=>{if(!/^\d+$/.test(v.p1))return 'Passwords can only contain numbers (0-9).';if(v.p1.length<5)return 'Passwords need at least 5 digits.';if(v.p1!==v.p2)return 'The two passwords are not the same.';const u=await pwUsed(v.p1,id);if(u)return 'This password is already used by '+u.name+'. Choose another.';return null;};
   $('#opAdd').onclick=async()=>{
     const r=await opDlg({title:'Add operator',msg:adm?'Type the new operator name and password.':'Type the new operator name and password, then a shift leader approves.',fields:[{id:'name',label:'Name',type:'text'},{id:'role',label:'Role',type:'select',options:adm?OPR:OPR.filter(q=>q[0]==='assistant'||q[0]==='tech')},{id:'p1',label:'Password (at least 5 digits, numbers only)',num:true},{id:'p2',label:'Repeat password',num:true}],ok:'Add operator',validate:v=>pwRules(v,null)});
@@ -5890,7 +5921,7 @@ function opsPanel(host,adm){
       const r=await opDlg({title:'Change password: '+o.name,msg:adm?'Type the new password twice.':'Type the old password, the new password twice, then a shift leader approves.',fields,ok:'Change password',
         validate:async v=>{if(!adm){if(await hashPw(o.salt,v.old)!==o.hash)return 'The old password is not correct.';if(v.p1===v.old)return 'The new password must be different from the old one.';}return pwRules(v,id);}});
       if(!r)return;const salt=newSalt(),hash=await hashPw(salt,r.vals.p1);
-      if(await opsWrite(l=>{const x=l.find(y=>y.id===id);x.salt=salt;x.hash=hash;}))toast('Password changed for '+o.name+'.');
+      if(await opsWrite(l=>{const x=l.find(y=>y.id===id);x.salt=salt;x.hash=hash;})){toast('Password changed for '+o.name+'.');pwLog(o.name,(r.leader&&r.leader.name)||'Admin');}
     }else if(act==='ren'){
       const r=await opDlg({title:'Rename operator',fields:[{id:'name',label:'Name',type:'text',value:o.name}],ok:'Save name'});
       if(!r)return;if(await opsWrite(l=>{l.find(y=>y.id===id).name=r.vals.name.trim();}))toast('Name changed.');

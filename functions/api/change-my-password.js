@@ -7,6 +7,7 @@
 const PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 const DOC = 'https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/config/operators';
+const HIST_DOC = 'https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/config/pwHistory';
 
 const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -119,6 +120,18 @@ export async function onRequestPost({ request, env }) {
     });
     if (!r.ok) return json(500, { error: 'The server refused to save the change.' });
   } catch (e) { return json(500, { error: 'No connection to the server.' }); }
+
+  try {
+    const hr = await fetch(HIST_DOC, { headers: { Authorization: 'Bearer ' + tok } });
+    let hist = [];
+    if (hr.ok) { const hj = await hr.json(); hist = (hj.fields && hj.fields.list) ? fsVal(hj.fields.list) : []; }
+    hist.unshift({ name: found.name || '', by: found.name || '', when: new Date().toISOString() });
+    if (hist.length > 200) hist = hist.slice(0, 200);
+    await fetch(HIST_DOC, {
+      method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { list: toFs(hist) } })
+    });
+  } catch (e) { /* history logging is best-effort; never block the password change on it */ }
 
   return json(200, { ok: true, name: found.name || '' });
 }
