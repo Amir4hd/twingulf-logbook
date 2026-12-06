@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v178';
+const APP_V='plant-v179';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -966,8 +966,10 @@ function renderTop(){
    '<div class="stk2 ctr"><span class="clock" id="clock"><span>'+pad(t.getHours())+':'+pad(t.getMinutes())+'</span></span></div>'+(S.view==='packm'&&pkTop()?'<div class="pkTopDay" id="pkTopDay"></div>':'')+'<span class="sp"></span>'+
    '<div class="stk2"><span class="sync" title="Connection"><span class="dot'+(S.db?(S.online?'':' off'):' conn')+'"></span>'+'<span class="txt">'+(S.db?(S.online?'Online':'Offline'):'Connecting…')+'</span></span>'+
    '<span class="batt" id="batt" hidden></span></div>'+
+   (adminEff()&&!(S.view==='admin'&&S.tab==='setup')?'<button class="bbtn" id="setupBtn" type="button" title="Setup" aria-label="Setup">&#9881; Setup</button>':'')+
    (S.dev&&S.view!=='home'&&(S.view!=='mplace'||adminEff()||S.dev.place==='all'||S.dev.place==='maint')?'<button class="bbtn" id="goHome">'+(adminEff()?'Menu':'Switch area')+'</button>':'')+'<button class="bbtn" id="menuBtn" data-nolang type="button" aria-label="Settings menu" aria-haspopup="true" aria-expanded="false" title="Settings">&#9776;</button></header>';
   const gh=$('#goHome');if(gh)gh.onclick=()=>go('home');
+  const stb=$('#setupBtn');if(stb)stb.onclick=()=>go('admin',null,'setup');
   const mb=$('#menuBtn');if(mb)mb.onclick=ev=>{ev.stopPropagation();toggleTopMenu();};
   closeTopMenu();paintBatt();setBH();if(S.view==='packm'&&pkTop())paintPkTop();
 }
@@ -3686,7 +3688,7 @@ async function sendIssue(){
   }catch(e){toast(dbErr(e),true);}
 }
 /* ---------- control room ---------- */
-const TABS=[['overview','Overview','📊'],['trends','Trends & export','📈'],['mgrp','Maintenance','🔧'],['points','Points','🏆'],['notices','Messages','📣'],['devices','Devices','📱'],['setup','Setup','⚙️']];
+const TABS=[['overview','Overview','📊'],['trends','Trends & export','📈'],['mgrp','Maintenance','🔧'],['points','Points','🏆'],['notices','Messages','📣'],['devices','Devices','📱']];
 const MGRP=['issues','maint','jobs','parts','orders','done'];
 let lastM='issues';
 function paintSubtabs(){const el=$('#subtabs');if(!el)return;if(MGRP.indexOf(S.tab)<0){el.innerHTML='';return;}lastM=S.tab;el.innerHTML='<div class="tabs pro sub" role="tablist" style="margin-bottom:12px">'+MTABS.map(t=>'<button class="tab" role="tab" data-m="'+t[0]+'" aria-selected="'+(S.tab===t[0])+'">'+t[1]+(t[0]==='issues'?' <span class="chip bad" id="issBadge" hidden></span>':'')+(t[0]==='parts'?' <span class="chip bad" id="lowBadge" hidden></span>':'')+(t[0]==='orders'?' <span class="chip bad" id="poBadge" hidden></span>':'')+(t[0]==='maint'?' <span class="chip bad prmiss" id="pmBadge" hidden></span> <span class="chip warn" id="pmSoon" hidden></span>':'')+(t[0]==='jobs'?' <span class="chip warn" id="jbBadge" hidden></span>':'')+'</button>').join('')+'</div>';$$('[data-m]',el).forEach(b=>b.onclick=()=>{S.tab=b.dataset.m;paintSubtabs();buildTab();});paintBadge();paintLowBadge();}
