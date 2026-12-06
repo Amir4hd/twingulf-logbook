@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v176';
+const APP_V='plant-v177';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -4783,10 +4783,10 @@ async function toggleJobMand(cb){
   try{await S.db.doc('maint_tasks/'+id).update({mand:cb.checked});}catch(e){cb.checked=was;toast(dbErr(e),true);}
 }
 function prPlannedJobs(list,label){
-  const TH=(t,c)=>'<th style="border-bottom:2px solid #000;padding:4px 8px;text-align:'+(c?'center':'left')+';font-size:12px">'+esc(t)+'</th>';
-  const TD=(h,c)=>'<td style="border-bottom:1px solid #999;padding:4px 8px;vertical-align:top;font-size:12px;text-align:'+(c?'center':'left')+'">'+h+'</td>';
-  const rows=list.map(j=>'<tr>'+TD(j.mand?'✓':'',true)+TD('<b>'+esc(j.name)+'</b>'+(j.note?'<div style="font-size:10.5px;color:#555">'+esc(j.note)+'</div>':''))+TD(esc(jbAreaName(j)))+TD(j.due?esc(j.due):'–')+TD(j.who?esc(j.who):'–')+'</tr>').join('');
-  return '<section class="prsheet"><div class="prh"><div style="text-align:left"><div class="prp">'+esc(S.cfg.plantName||'')+'</div><h1>Planned jobs</h1></div><div>'+esc(label)+'<br>'+list.length+' job'+(list.length===1?'':'s')+'<br>Printed '+esc(ymd(new Date()))+'</div></div><table style="width:100%;border-collapse:collapse;margin-top:10px"><thead><tr>'+TH('Mand.',true)+TH('Job')+TH('Area')+TH('Planned')+TH('Who')+'</tr></thead><tbody>'+(rows||'<tr><td colspan="5" style="padding:10px;text-align:center;color:#777">No jobs in this category.</td></tr>')+'</tbody></table></section>';
+  const TH=(t,c)=>'<th style="border-bottom:2px solid #000;padding:5px 8px;text-align:'+(c?'center':'left')+';font-size:12px">'+esc(t)+'</th>';
+  const TD=(h,c)=>'<td style="border-bottom:1px solid #999;padding:5px 8px;vertical-align:top;font-size:12px;text-align:'+(c?'center':'left')+'">'+h+'</td>';
+  const rows=list.map(j=>'<tr>'+TD(esc(j.name)+(j.note?'<div style="font-size:10.5px;color:#555;margin-top:2px">'+esc(j.note)+'</div>':''))+TD(esc(jbAreaName(j)))+TD(j.due?esc(j.due):'–',true)+TD(j.who?esc(j.who):'–',true)+'</tr>').join('');
+  return '<section class="prsheet"><div class="prh"><div style="text-align:left"><div class="prp">'+esc(S.cfg.plantName||'')+'</div><h1>Planned jobs</h1></div><div>'+esc(label)+'<br>'+list.length+' job'+(list.length===1?'':'s')+'<br>Printed '+esc(ymd(new Date()))+'</div></div><table style="width:100%;border-collapse:collapse;margin-top:10px"><colgroup><col style="width:42%"><col style="width:26%"><col style="width:16%"><col style="width:16%"></colgroup><thead><tr>'+TH('Job')+TH('Area')+TH('Planned',true)+TH('Who',true)+'</tr></thead><tbody>'+(rows||'<tr><td colspan="4" style="padding:10px;text-align:center;color:#777">No jobs in this category.</td></tr>')+'</tbody></table></section>';
 }
 function paintJobs(){
   const el=$('#jbBody');if(!el)return;
