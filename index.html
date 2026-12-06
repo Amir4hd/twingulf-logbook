@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v179';
+const APP_V='plant-v180';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1920,11 +1920,11 @@ function paintPkNotices(){
     const list=noticesFor(id);
     el.innerHTML=list.map(ntRemRow).join('');
     const hist=S.notices.filter(n=>n.to===id&&!ntOpen(n)&&!ntDeleted(n)&&ntKeep(n)).sort((a,b)=>(a.ts<b.ts?1:-1)).slice(0,3);
-    const mh=$('#pkm_'+id);if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages from press · arrived</h3>'+hist.map(n=>'<div class="ntsent done">'+ntLine(n)+' · sent by '+nmH(n.by)+' '+esc(ntWhen(n.ts))+ntSeenArr(n)+'</div>').join('')+'</section>':'';
+    const mh=$('#pkm_'+id);if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages from press · arrived</h3>'+hist.map(n=>'<div class="ntsent done">'+ntLine(n)+' · sent by '+nmH(n.by)+' '+esc(ntWhen(n.ts))+(n.edited?' · ✎ edited':'')+ntSeenArr(n)+'</div>').join('')+'</section>':'';
     $$('button[data-nid]',el).forEach(b=>b.onclick=async()=>{
       const n=list.find(x=>x.id===b.dataset.nid);
-      const who=await ask({title:'Has the product arrived?',msg:n?ntText(n):'',pw:true,ok:'Yes, arrived'});if(!who)return;
-      try{await S.db.doc('notices/'+b.dataset.nid).update({status:'arrived',arrivedBy:who.name,arrivedAt:new Date().toISOString()});toast('Marked as arrived.');}catch(e){toast(dbErr(e),true);}});
+      const who=await ask({title:n&&n.arriveAt?'Has the product arrived?':'Acknowledge this message?',msg:n?ntText(n):'',pw:true,ok:n&&n.arriveAt?'Yes, arrived':'Yes, OK'});if(!who)return;
+      try{await S.db.doc('notices/'+b.dataset.nid).update({status:'arrived',arrivedBy:who.name,arrivedAt:new Date().toISOString()});toast(n&&n.arriveAt?'Marked as arrived.':'Acknowledged.');}catch(e){toast(dbErr(e),true);}});
   });
 }
 function packCardHTML(){
@@ -2697,12 +2697,13 @@ function lineDlg(id,restart){
     const v=$('#lnT').value;if(!v){toast('Choose the time.',true);return;}
     const t=new Date(v);if(isNaN(t)||t.getTime()>Date.now()+60000){toast('The time cannot be in the future.',true);return;}
     if(restart&&o&&t.getTime()<Date.parse(o.from)){toast('That is before the line stopped.',true);return;}
-    const who=await ask({title:restart?'Line started again?':'Mark the line as not running?',msg:a.name+' · '+(restart?'running again from ':'not running since ')+dlbl(t.toISOString())+'. Shift leader or admin only.',pw:true,leaderOnly:true,ok:'Yes, save'});if(!who)return;
+    const who=await ask({title:restart?'Line started again?':'Mark the line as not running?',msg:a.name+' · '+(restart?'running again from ':'not running since ')+dlbl(t.toISOString())+'.',pw:true,ok:'Yes, save'});if(!who)return;
     try{
       const offs=JSON.parse(JSON.stringify(S.lines||{}));offs[id]=offs[id]||[];
       if(restart){const op=offs[id].find(p=>!p.to);if(!op){toast('The line is already running.',true);w.remove();return;}op.to=t.toISOString();op.toBy=who.name;op.toAt=new Date().toISOString();}
       else{if(offs[id].some(p=>!p.to)){toast('The line is already marked not running.',true);w.remove();return;}offs[id].push({from:t.toISOString(),to:null,by:who.name,at:new Date().toISOString()});}
       await lineWrite(offs);w.remove();toast(restart?a.name+' is running again.':a.name+' marked as not running.');lineRefresh();
+      if(PRESS_TO_PACK[id]){try{await S.db.collection('notices').add({from:id,to:PRESS_TO_PACK[id],die:'',stopFrom:'',stopTo:'',stick:'',stickD:null,reason:restart?'Line started':'Line stopped',details:'',text:(restart?'Line is running again from ':'Line stopped, not running since ')+dlbl(t.toISOString()),arriveAt:null,lineAt:t.toISOString(),lineRestart:!!restart,by:who.name,ts:new Date().toISOString(),status:'open',auto:true});}catch(e2){}}
     }catch(e){toast(dbErr(e),true);}
   };
 }
@@ -2733,6 +2734,23 @@ function lineEdit(id){
       const next=rest.concat(keep.map(k=>Object.assign(k.v,{editedBy:who.name,editedAt:new Date().toISOString()})));
       if(next.filter(p=>!p.to).length>1){toast('Only one period can still be stopped.',true);return;}
       offs[id]=next;await lineWrite(offs);w.remove();toast('Saved.');lineRefresh();
+    }catch(e){toast(dbErr(e),true);}
+  };
+}
+function editLineNotice(id){
+  const n=(S.notices||[]).find(x=>x.id===id);if(!n)return;
+  const restart=!!n.lineRestart,cur=n.lineAt||n.ts;
+  const w=rmOvl('lnEdDlg','<h2 style="margin:0 0 6px">Edit message to packaging</h2><p class="muted">Correct the time '+(restart?'the line started again':'the line stopped')+'. Packaging will still see this was edited.</p>'+
+    '<label class="l">'+(restart?'Running again from':'Not running since')+'<input type="datetime-local" id="lnEdT" value="'+locDT(cur)+'" max="'+locDT(new Date())+'"></label>'+
+    '<div class="row" style="margin-top:12px"><button type="button" class="btn big cyan" id="lnEdX">Cancel</button><button type="button" class="btn pri big" id="lnEdOk">Save</button></div>');
+  $('#lnEdX').onclick=()=>w.remove();
+  $('#lnEdOk').onclick=async()=>{
+    const v=$('#lnEdT').value;if(!v){toast('Choose the time.',true);return;}
+    const t=new Date(v);if(isNaN(t)||t.getTime()>Date.now()+60000){toast('The time cannot be in the future.',true);return;}
+    const who=await ask({title:'Save the change?',msg:'Update the message sent to packaging?',pw:true,ok:'Yes, save'});if(!who)return;
+    try{
+      await S.db.doc('notices/'+id).update({lineAt:t.toISOString(),text:(restart?'Line is running again from ':'Line stopped, not running since ')+dlbl(t.toISOString()),edited:true,editedBy:who.name,editedAt:new Date().toISOString()});
+      w.remove();toast('Message updated.');
     }catch(e){toast(dbErr(e),true);}
   };
 }
@@ -3758,8 +3776,8 @@ const ntText=n=>{const fa=area(n.from);return (fa?fa.name:n.from)+(n.arriveAt?' 
 const ntLine=n=>esc(ntText(n));
 const ntOpen=n=>n.status==='open';
 const ntTitle=n=>{if(!n.arriveAt)return ntText(n);const fa=area(n.from),st=(n.stopFrom&&n.stopTo)?'stopped '+n.stopFrom+'–'+n.stopTo:(n.stopTo?'started '+n.stopTo:'');return (fa?fa.name:n.from)+(st?' '+st:'')+' ('+(n.reason||'')+(n.details?': '+n.details:'')+')';};
-const ntSub=n=>(n.arriveAt?(n.die?(n.reason==='DI change'?'new die ':'die ')+esc(n.die)+' · ':'')+(n.stick?'stick '+esc(n.stick)+(n.stickD!=null?' ('+(n.stickD>0?'+':'')+n.stickD+')':'')+' · ':''):'')+'sent by '+nmH(n.by)+' '+esc(fmt12(n.ts))+ntSeenArr(n).replace(/^ · /,' · ');
-const ntRemRow=n=>{const due=!!n.arriveAt&&new Date(n.arriveAt).getTime()<=Date.now();return '<div class="ntline'+(due?' due':'')+'"><span class="dot"></span><div class="tx"><b>'+(due?'ARRIVAL TIME REACHED · ':'From Press · ')+esc(ntTitle(n))+'</b><span>'+ntSub(n)+'</span></div>'+(n.arriveAt?'<span class="tm" title="Product arrives at packaging">'+esc(ntWhen(n.arriveAt))+'</span>':'')+'<button type="button" class="btn" data-nid="'+esc(n.id)+'">Arrived</button></div>';};
+const ntSub=n=>(n.arriveAt?(n.die?(n.reason==='DI change'?'new die ':'die ')+esc(n.die)+' · ':'')+(n.stick?'stick '+esc(n.stick)+(n.stickD!=null?' ('+(n.stickD>0?'+':'')+n.stickD+')':'')+' · ':''):'')+'sent by '+nmH(n.by)+' '+esc(fmt12(n.ts))+(n.edited?' · ✎ edited':'')+ntSeenArr(n).replace(/^ · /,' · ');
+const ntRemRow=n=>{const due=!!n.arriveAt&&new Date(n.arriveAt).getTime()<=Date.now();return '<div class="ntline'+(due?' due':'')+'"><span class="dot"></span><div class="tx"><b>'+(due?'ARRIVAL TIME REACHED · ':'From Press · ')+esc(ntTitle(n))+'</b><span>'+ntSub(n)+'</span></div>'+(n.arriveAt?'<span class="tm" title="Product arrives at packaging">'+esc(ntWhen(n.arriveAt))+'</span>':'')+'<button type="button" class="btn" data-nid="'+esc(n.id)+'">'+(n.arriveAt?'Arrived':'OK')+'</button></div>';};
 const ntSeenArr=n=>' · '+(n.seenAt?'seen '+esc(ntWhen(n.seenAt))+(n.seenBy?' ('+nmH(n.seenBy)+')':''):'not seen yet')+' · '+((n.arrivedAt||n.ackAt)&&!ntOpen(n)?'arrived '+esc(ntWhen(n.arrivedAt||n.ackAt))+((n.arrivedBy||n.ackBy)?' ('+nmH(n.arrivedBy||n.ackBy)+')':''):'not arrived yet');
 function noticesFor(id){return S.notices.filter(n=>n.to===id&&ntOpen(n)&&ntRel(n)&&ntKeep(n)).slice().sort((a,b)=>((a.arriveAt||'')<(b.arriveAt||'')?-1:1));}
 const ntDeleted=n=>n.status==='deleted';
@@ -3913,12 +3931,12 @@ function paintNotices(){
   const list=noticesFor(S.areaId);
   el.innerHTML=list.map(ntRemRow).join('');
   const hist=S.notices.filter(n=>n.to===S.areaId&&!ntOpen(n)&&!ntDeleted(n)&&ntKeep(n)).sort((a,b)=>(a.ts<b.ts?1:-1)).slice(0,4);
-  const mh=$('#msgHist');if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages from press · arrived</h3>'+hist.map(n=>'<div class="ntsent done">From press: '+ntLine(n)+' · sent by '+nmH(n.by)+' '+esc(ntWhen(n.ts))+ntSeenArr(n)+'</div>').join('')+'</section>':'';
+  const mh=$('#msgHist');if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages from press · arrived</h3>'+hist.map(n=>'<div class="ntsent done">From press: '+ntLine(n)+' · sent by '+nmH(n.by)+' '+esc(ntWhen(n.ts))+(n.edited?' · ✎ edited':'')+ntSeenArr(n)+'</div>').join('')+'</section>':'';
   $$('button[data-nid]',el).forEach(b=>b.onclick=async()=>{
     if(S.dev&&S.dev.place==='all'){toast('Shift leader tablet: reply from the packaging tablet.',true);return;}
     const n=list.find(x=>x.id===b.dataset.nid);
-    const who=await ask({title:'Has the product arrived?',msg:n?ntText(n):'',pw:true,ok:'Yes, arrived'});if(!who)return;
-    try{await S.db.doc('notices/'+b.dataset.nid).update({status:'arrived',arrivedBy:who.name,arrivedAt:new Date().toISOString()});toast('Marked as arrived.');}catch(e){toast(dbErr(e),true);}});
+    const who=await ask({title:n&&n.arriveAt?'Has the product arrived?':'Acknowledge this message?',msg:n?ntText(n):'',pw:true,ok:n&&n.arriveAt?'Yes, arrived':'Yes, OK'});if(!who)return;
+    try{await S.db.doc('notices/'+b.dataset.nid).update({status:'arrived',arrivedBy:who.name,arrivedAt:new Date().toISOString()});toast(n&&n.arriveAt?'Marked as arrived.':'Acknowledged.');}catch(e){toast(dbErr(e),true);}});
 }
 const ntEditMin=()=>{const n=Math.round(Number(S.cfg.noticeEditMin));return n>=1?n:5;};
 const ntEditLeft=n=>ntOpen(n)?Math.max(0,new Date(n.ts).getTime()+ntEditMin()*60000-Date.now()):0;
@@ -3926,11 +3944,11 @@ function paintSent(){
   const el=$('#sentBox');if(!el)return;
   const all=S.notices.filter(n=>n.from===S.areaId).slice().sort((a,b)=>(a.ts<b.ts?1:-1));
   const list=all.filter(ntKeep),hist=[];
-  const row=n=>{const open=ntOpen(n),due=open&&n.arriveAt&&new Date(n.arriveAt).getTime()<=Date.now(),left=ntEditLeft(n);
-    return '<div class="ntsent'+(open?'':' done')+(due?' due':'')+'">Sent to packaging '+esc(ntWhen(n.ts))+' by '+nmH(n.by)+' · '+esc(ntDetail(n))+(n.edited?' · edited':'')+ntSeenArr(n)+(due?' · arrival time reached':'')+(left>0?' · reaches packaging at '+esc(fmt12(new Date(n.ts).getTime()+ntEditMin()*60000)):'')+(left>0?' <button type="button" class="btn sm" data-ne="'+esc(n.id)+'">Edit ('+Math.ceil(left/60000)+' min left)</button>':'')+(open?' <button type="button" class="btn sm ntdel" data-nd="'+esc(n.id)+'" aria-label="Delete" title="Delete this message">🗑</button>':'')+'</div>';};
+  const row=n=>{const open=ntOpen(n),due=open&&n.arriveAt&&new Date(n.arriveAt).getTime()<=Date.now(),left=ntEditLeft(n),canEdit=open&&(n.auto||left>0);
+    return '<div class="ntsent'+(open?'':' done')+(due?' due':'')+'">Sent to packaging '+esc(ntWhen(n.ts))+' by '+nmH(n.by)+' · '+esc(ntDetail(n))+(n.edited?' · ✎ edited':'')+ntSeenArr(n)+(due?' · arrival time reached':'')+(left>0?' · reaches packaging at '+esc(fmt12(new Date(n.ts).getTime()+ntEditMin()*60000)):'')+(canEdit?' <button type="button" class="btn sm" data-ne="'+esc(n.id)+'">Edit'+(!n.auto&&left>0?' ('+Math.ceil(left/60000)+' min left)':'')+'</button>':'')+(open?' <button type="button" class="btn sm ntdel" data-nd="'+esc(n.id)+'" aria-label="Delete" title="Delete this message">🗑</button>':'')+'</div>';};
   el.innerHTML=list.map(row).join('');
   const mh=$('#msgHist');if(mh)mh.innerHTML=hist.length?'<section class="card slim"><h3>Messages sent to packaging · arrived</h3>'+hist.map(row).join('')+'</section>':'';
-  $$('button[data-ne]',el).forEach(b=>b.onclick=()=>startNtEdit(b.dataset.ne));
+  $$('button[data-ne]',el).forEach(b=>b.onclick=()=>{const n=all.find(x=>x.id===b.dataset.ne);if(n&&n.auto)editLineNotice(n.id);else startNtEdit(b.dataset.ne);});
   $$('button[data-nd]',el).forEach(b=>b.onclick=()=>deleteNotice(b.dataset.nd));
 }
 async function deleteNotice(id){
@@ -4776,8 +4794,25 @@ async function saveJob(){
   try{if(S.editJob){const e={name:data.name,area:data.area,due:data.due,who:data.who,note:data.note,mand:data.mand};await S.db.doc('maint_tasks/'+S.editJob).update(e);}else await S.db.collection('maint_tasks').add(data);resetJobForm();toast('Job saved.');}catch(e){toast(dbErr(e),true);}
 }
 function jbAreaName(j){const a=area(j.area);if(a)return a.name;const c=(S.cfg.jobCats||[]).find(x=>x.id===j.area);if(c)return c.name;return j.area==='general'?'General':(j.area||'');}
-function jbCatOpts(sel){
-  return '<option value="all"'+(sel==='all'?' selected':'')+'>All categories</option><optgroup label="Production areas">'+S.cfg.areas.map(x=>'<option value="'+esc(x.id)+'"'+(sel===x.id?' selected':'')+'>'+esc(x.name)+'</option>').join('')+'</optgroup><optgroup label="Other categories">'+S.cfg.jobCats.map(x=>'<option value="'+esc(x.id)+'"'+(sel===x.id?' selected':'')+'>'+esc(x.name)+'</option>').join('')+'</optgroup>';
+function jbCatLabel(){
+  const ids=S.jobFilterCats||[];
+  if(!ids.length)return 'All categories';
+  if(ids.length===1)return jbAreaName({area:ids[0]})||ids[0];
+  return ids.length+' categories';
+}
+function jbCatPicker(){
+  const sel=new Set(S.jobFilterCats||[]);
+  const grp=(label,items)=>items.length?'<div class="muted small" style="margin:10px 0 4px">'+esc(label)+'</div>'+items.map(x=>'<label class="row" style="gap:10px;align-items:center;margin:4px 0"><input type="checkbox" class="jcPick" data-id="'+esc(x.id)+'"'+(sel.has(x.id)?' checked':'')+' style="width:20px;height:20px"> '+esc(x.name)+'</label>').join(''):'';
+  const w=rmOvl('jcPickDlg','<h2 style="margin:0 0 6px">Choose categories</h2><p class="muted">Tick the categories to show and print. Leave all unticked to show every category.</p><div class="row" style="gap:10px;margin:6px 0"><button type="button" class="btn sm" id="jcAll">Select all</button><button type="button" class="btn sm" id="jcNone">Clear</button></div>'+grp('Production areas',S.cfg.areas)+grp('Other categories',S.cfg.jobCats)+'<div class="row" style="margin-top:14px"><button type="button" class="btn pri big" id="jcDone">Done</button></div>');
+  const sync=()=>{
+    S.jobFilterCats=$$('.jcPick',w).filter(c=>c.checked).map(c=>c.dataset.id);
+    paintJobs();
+    const btn=$('#jbCatBtn');if(btn)btn.textContent='Category: '+jbCatLabel();
+  };
+  $$('.jcPick',w).forEach(c=>c.onchange=sync);
+  $('#jcAll').onclick=()=>{$$('.jcPick',w).forEach(c=>c.checked=true);sync();};
+  $('#jcNone').onclick=()=>{$$('.jcPick',w).forEach(c=>c.checked=false);sync();};
+  $('#jcDone').onclick=()=>w.remove();
 }
 async function toggleJobMand(cb){
   const id=cb.dataset.jmand,j=(S.jobs||[]).find(x=>x.id===id);if(!j)return;
@@ -4787,13 +4822,13 @@ async function toggleJobMand(cb){
 function prPlannedJobs(list,label){
   const TH=(t,c)=>'<th style="border-bottom:2px solid #000;padding:5px 8px;text-align:'+(c?'center':'left')+';font-size:12px">'+esc(t)+'</th>';
   const TD=(h,c)=>'<td style="border-bottom:1px solid #999;padding:5px 8px;vertical-align:top;font-size:12px;text-align:'+(c?'center':'left')+'">'+h+'</td>';
-  const rows=list.map(j=>'<tr>'+TD(esc(j.name)+(j.note?'<div style="font-size:10.5px;color:#555;margin-top:2px">'+esc(j.note)+'</div>':''))+TD(esc(jbAreaName(j)))+TD(j.due?esc(j.due):'–',true)+TD(j.who?esc(j.who):'–',true)+'</tr>').join('');
-  return '<section class="prsheet"><style>#prRoot table.prjobs{page-break-inside:auto}#prRoot table.prjobs tr{page-break-inside:avoid}#prRoot table.prjobs thead{display:table-header-group}</style><div class="prh"><div style="text-align:left"><div class="prp">'+esc(S.cfg.plantName||'')+'</div><h1>Planned jobs</h1></div><div>'+esc(label)+'<br>'+list.length+' job'+(list.length===1?'':'s')+'<br>Printed '+esc(ymd(new Date()))+'</div></div><table class="prjobs" style="width:100%;border-collapse:collapse;margin-top:10px"><colgroup><col style="width:42%"><col style="width:26%"><col style="width:16%"><col style="width:16%"></colgroup><thead><tr>'+TH('Job')+TH('Area')+TH('Planned',true)+TH('Who',true)+'</tr></thead><tbody>'+(rows||'<tr><td colspan="4" style="padding:10px;text-align:center;color:#777">No jobs in this category.</td></tr>')+'</tbody></table></section>';
+  const rows=list.map((j,i)=>'<tr>'+TD(i+1,true)+TD(esc(j.name)+(j.note?'<div style="font-size:10.5px;color:#555;margin-top:2px">'+esc(j.note)+'</div>':''))+TD(esc(jbAreaName(j)))+TD(j.due?esc(j.due):'–',true)+TD(j.who?esc(j.who):'–',true)+'</tr>').join('');
+  return '<section class="prsheet"><style>#prRoot table.prjobs{page-break-inside:auto}#prRoot table.prjobs tr{page-break-inside:avoid}#prRoot table.prjobs thead{display:table-header-group}</style><div class="prh"><div style="text-align:left"><div class="prp">'+esc(S.cfg.plantName||'')+'</div><h1>Planned jobs</h1></div><div>'+esc(label)+'<br>'+list.length+' job'+(list.length===1?'':'s')+'<br>Printed '+esc(ymd(new Date()))+'</div></div><table class="prjobs" style="width:100%;border-collapse:collapse;margin-top:10px"><colgroup><col style="width:6%"><col style="width:38%"><col style="width:24%"><col style="width:16%"><col style="width:16%"></colgroup><thead><tr>'+TH('No.',true)+TH('Job')+TH('Area')+TH('Planned',true)+TH('Who',true)+'</tr></thead><tbody>'+(rows||'<tr><td colspan="5" style="padding:10px;text-align:center;color:#777">No jobs in this category.</td></tr>')+'</tbody></table></section>';
 }
 function paintJobs(){
   const el=$('#jbBody');if(!el)return;
-  const sort=S.jobSort||'due',filt=S.jobFilterCat||'all';
-  const L=(S.jobs||[]).filter(j=>filt==='all'||j.area===filt).sort((a,b)=>{
+  const sort=S.jobSort||'due',cats=S.jobFilterCats||[];
+  const L=(S.jobs||[]).filter(j=>!cats.length||cats.indexOf(j.area)>=0).sort((a,b)=>{
     const byDue=()=>String(a.due||'9999').localeCompare(String(b.due||'9999'))||String(a.ts||'').localeCompare(String(b.ts||''));
     if(sort==='area')return jbAreaName(a).localeCompare(jbAreaName(b))||byDue();
     if(sort==='mand')return (b.mand?1:0)-(a.mand?1:0)||byDue();
@@ -4801,11 +4836,11 @@ function paintJobs(){
   });
   const row=j=>{const od=j.due&&j.due<S.today;
     return '<tr><td style="text-align:center"><input type="checkbox" data-jmand="'+esc(j.id)+'"'+(j.mand?' checked':'')+' aria-label="Mandatory" style="width:20px;height:20px"></td><td><b>'+esc(j.name)+'</b>'+(j.note?'<div class="muted small">'+esc(j.note)+'</div>':'')+'<div class="muted small">Added by '+nmH(j.by)+'</div></td><td class="muted">'+esc(jbAreaName(j))+'</td><td class="mono small" style="white-space:nowrap">'+(j.due?(od?'<span class="chip bad">'+esc(j.due)+' overdue</span>':esc(j.due)):'–')+'</td><td>'+(j.who?esc(j.who):'–')+'</td><td style="white-space:nowrap"><button class="btn sm pri" data-jact="done" data-id="'+esc(j.id)+'">Mark done</button> <button class="btn sm" data-jact="edit" data-id="'+esc(j.id)+'">Edit</button>'+(canMaintEdit()?' <button class="btn sm bad ico" data-jact="del" data-id="'+esc(j.id)+'" title="Delete" aria-label="Delete">'+TRASH+'</button>':'')+'</td></tr>';};
-  el.innerHTML='<section class="card"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><h2 style="margin:0">Planned jobs <span class="chip '+(L.length?'warn':'ok')+'" style="font-size:12px;vertical-align:middle">'+L.length+' open</span></h2><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><label class="l" style="min-width:190px;margin:0">Category<select id="jbCatSel">'+jbCatOpts(filt)+'</select></label><label class="l" style="min-width:170px;margin:0">Sort by<select id="jbSortSel"><option value="due"'+(sort==='due'?' selected':'')+'>Planned date</option><option value="area"'+(sort==='area'?' selected':'')+'>Area (category)</option><option value="mand"'+(sort==='mand'?' selected':'')+'>Mandatory</option></select></label><button type="button" class="btn sm" id="jbPrint">Print</button></div></div>'+(L.length?'<div class="tscroll"><table><thead><tr><th>Mand.</th><th>Job</th><th>Area</th><th>Planned</th><th>Who</th><th></th></tr></thead><tbody>'+L.map(row).join('')+'</tbody></table></div>':'<div class="empty">No planned jobs'+(filt==='all'?'. Use Add planned job above.':' in this category.')+'</div>')+'</section>';
+  el.innerHTML='<section class="card"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><h2 style="margin:0">Planned jobs <span class="chip '+(L.length?'warn':'ok')+'" style="font-size:12px;vertical-align:middle">'+L.length+' open</span></h2><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><button type="button" class="btn sm" id="jbCatBtn">Category: '+esc(jbCatLabel())+'</button><label class="l" style="min-width:170px;margin:0">Sort by<select id="jbSortSel"><option value="due"'+(sort==='due'?' selected':'')+'>Planned date</option><option value="area"'+(sort==='area'?' selected':'')+'>Area (category)</option><option value="mand"'+(sort==='mand'?' selected':'')+'>Mandatory</option></select></label><button type="button" class="btn sm" id="jbPrint">Print</button></div></div>'+(L.length?'<div class="tscroll"><table><thead><tr><th>Mand.</th><th>Job</th><th>Area</th><th>Planned</th><th>Who</th><th></th></tr></thead><tbody>'+L.map(row).join('')+'</tbody></table></div>':'<div class="empty">No planned jobs'+(cats.length?' in this category.':'. Use Add planned job above.')+'</div>')+'</section>';
   const sel=$('#jbSortSel',el);if(sel)sel.onchange=()=>{S.jobSort=sel.value;paintJobs();};
-  const catSel=$('#jbCatSel',el);if(catSel)catSel.onchange=()=>{S.jobFilterCat=catSel.value;paintJobs();};
+  const catBtn=$('#jbCatBtn',el);if(catBtn)catBtn.onclick=()=>jbCatPicker();
   const pr=$('#jbPrint',el);if(pr)pr.onclick=()=>{
-    const label=filt==='all'?'All categories':'Category: '+jbAreaName({area:filt});
+    const label=cats.length?(cats.length===1?'Category: '+jbAreaName({area:cats[0]}):cats.map(c=>jbAreaName({area:c})).join(', ')):'All categories';
     let r=$('#prRoot');if(!r){r=document.createElement('div');r.id='prRoot';document.body.appendChild(r);}
     r.innerHTML=prPlannedJobs(L,label);
     let pst=$('#prPage');if(!pst){pst=document.createElement('style');pst.id='prPage';document.head.appendChild(pst);}
