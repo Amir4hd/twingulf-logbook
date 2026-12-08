@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v183';
+const APP_V='plant-v184';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5747,15 +5747,30 @@ async function restoreBackupFlow(){
   let data;
   try{data=JSON.parse(await f.files[0].text());}catch(e){toast('That file is not a valid backup.',true);return;}
   if(!data||typeof data.collections!=='object'){toast('That file is not a valid backup.',true);return;}
-  const cols=data.collections,n=(typeof data.totalDocuments==='number')?data.totalDocuments:Object.keys(cols).reduce((s,k)=>s+((cols[k]||[]).length),0);
+  const cols=data.collections;
+  const flat=[];for(const cid of Object.keys(cols))for(const d of (cols[cid]||[]))flat.push([cid,d]);
+  const n=flat.length;
   const when=data.takenAt?dlbl(data.takenAt):'an unknown time';
-  if(!await ask({title:'Restore into the test project?',msg:'This writes up to '+n+' records (backup taken '+when+') into the separate test Firebase project configured on the server. It never touches this live factory database.',pw:!adminEff(),ok:'Yes, continue'}))return;
-  if(msg)msg.textContent='Restoring to the test project…';
-  try{
-    const r=await S.user.backupRestore(data);
-    if(msg)msg.textContent='Restored '+r.restored+' record'+(r.restored===1?'':'s')+' into '+esc(r.restoredTo||'the test project')+'.'+(r.failed&&r.failed.length?' '+r.failed.length+' failed.':'');
-    toast('Restored to the test project.');
-  }catch(e){if(msg)msg.textContent='';toast(String(e&&e.message||e),true);}
+  if(!await ask({title:'Restore into the test project?',msg:'This writes up to '+n+' records (backup taken '+when+') into the separate test Firebase project configured on the server, in small batches so it stays well under the server\'s per-request limits. It never touches this live factory database.',pw:!adminEff(),ok:'Yes, continue'}))return;
+  /* Sent in small batches: the server function makes one outbound request per record plus a handful
+     for its own auth checks, and Cloudflare Workers caps how many of those one invocation may make.
+     A batch of 30 stays safely under that ceiling regardless of which Cloudflare plan this is on. */
+  const BATCH=30;
+  let restored=0,failed=0,restoredTo='';
+  for(let i=0;i<flat.length;i+=BATCH){
+    const slice=flat.slice(i,i+BATCH),payload={collections:{}};
+    for(const [cid,d] of slice){(payload.collections[cid]=payload.collections[cid]||[]).push(d);}
+    if(msg)msg.textContent='Restoring… '+Math.min(i+BATCH,flat.length)+' of '+flat.length+' records.';
+    try{
+      const r=await S.user.backupRestore(payload);
+      restored+=r.restored||0;failed+=(r.failed&&r.failed.length)||0;restoredTo=r.restoredTo||restoredTo;
+    }catch(e){
+      if(msg)msg.textContent='Stopped after '+restored+' of '+flat.length+' records: '+String(e&&e.message||e);
+      toast('Restore stopped partway through.',true);return;
+    }
+  }
+  if(msg)msg.textContent='Restored '+restored+' record'+(restored===1?'':'s')+' into '+esc(restoredTo||'the test project')+'.'+(failed?' '+failed+' failed.':'');
+  toast(failed?'Restored with some failures — see the message above.':'Restored to the test project.');
 }
 async function clearTest(){
   if(!adminEff()){toast('Only the admin can clear data.',true);return;}
