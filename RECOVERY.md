@@ -8,12 +8,17 @@ not yet enabled; nothing below is turned on until you say so.
 
 **Setup → Backup & recovery** (admin only):
 
-- **Download backup now** — walks every collection in the live database *and any subcollection under any
-  of its documents, at any depth* (discovered automatically, so a new collection or subcollection added
-  later is never silently missed) and downloads one JSON file to your device. The file keeps every
-  Firestore data type exactly as stored (text, numbers, timestamps, nested objects, etc. — the raw
-  Firestore-typed field format, never converted to plain JSON along the way), and its metadata records
-  the project ID, the exact time it was taken, and a document count per collection.
+- **Download backup now** — discovers every top-level collection in the live database automatically (so
+  a new collection added later is never silently missed) and downloads one JSON file to your device. The
+  file keeps every Firestore data type exactly as stored (text, numbers, timestamps, nested objects, etc.
+  — the raw Firestore-typed field format, never converted to plain JSON along the way), and its metadata
+  records the project ID, the exact time it was taken, and a document count per collection.
+  - **Does not recurse into subcollections.** An earlier version tried a per-document subcollection scan
+    and it hit Cloudflare Workers' own per-invocation subrequest limit on any real amount of data. This
+    app's own `firestore.rules` confirm every collection the Logbook itself uses is flat — the only
+    subcollection pattern in the whole file (`lg_ws/{uid}/...`) belongs to Twin Gulf Logistics, a separate
+    app, already excluded. If that ever changes, true recursive completeness belongs to the automatic
+    nightly export below (Google's own managed export has no such ceiling), not to this button.
 - **Restore to test project…** — on purpose, this button can **never** write to the live factory
   database. It only writes into a separate Firebase project you set up for testing (see below). This is
   how you check a backup file is actually good, and it's also the safe place to rehearse a restore.

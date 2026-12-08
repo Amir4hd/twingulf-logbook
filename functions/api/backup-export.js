@@ -3,8 +3,19 @@
    The service account key lives only in this server-side function (a Cloudflare Secret) and is never
    sent to the browser. Every document keeps Firestore's own typed field format exactly as returned, so
    every data type (text, number, boolean, timestamp, geopoint, reference, array, map) survives round-trip.
-   Collections are discovered automatically at every depth (walkCollection), including any subcollection
-   under any document, so nothing needs a hand-maintained list and nothing can be silently left out.
+
+   Collections are discovered automatically at the top level (listCollectionIds), so a forgotten
+   collection can't silently be left out — but this does NOT recurse into subcollections under
+   individual documents. An earlier version tried that (one extra listCollectionIds call per document)
+   and it ran straight into Cloudflare Workers' own per-invocation subrequest limit on any real amount of
+   data ("Too many subrequests by single Worker invocation"). It was reverted rather than patched, because
+   this app's own firestore.rules confirm every collection the Logbook itself uses (logs, notices,
+   maint_tasks, accounts, config, hr, parts, issues, etc.) is flat — the one subcollection pattern in the
+   whole file (lg_ws/{uid}/...) belongs to Twin Gulf Logistics, a separate app, and is excluded below. If
+   this schema ever gains real subcollections, true recursive completeness belongs to Google's own managed
+   export (gcloud firestore export / the planned automatic nightly backup), which runs outside Workers
+   entirely and has no such ceiling — not to a hand-rolled per-document REST walk.
+
    The result's "counts"/"totalDocuments" are backup metadata only; the restore endpoint recomputes its
    own counts from the file rather than trusting these. */
 const PROJECT = 'twingulf-logbook-a06fa';
@@ -55,57 +66,33 @@ async function whoAmI(idToken) {
   return j.users[0].localId;
 }
 
-/* Lists the collections directly under a document (docPath) or, with docPath omitted, directly under the
-   database root. Firestore's REST API exposes this one level at a time, so finding every collection at
-   every depth means walking the tree (see walkCollection) rather than listing once. */
-async function listCollectionIds(tok, docPath) {
-  const base = 'https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents';
-  const url = (docPath ? base + '/' + docPath : base) + ':listCollectionIds';
+/* Lists every top-level collection in the database, so a forgotten collection can't silently be left out. */
+async function listCollectionIds(tok) {
   const ids = []; let pageToken;
   do {
-    const r = await fetch(url, {
+    const r = await fetch('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents:listCollectionIds', {
       method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
       body: JSON.stringify(pageToken ? { pageSize: 300, pageToken } : { pageSize: 300 })
     });
-    const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds:' + (docPath || '(root)'));
+    const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds');
     (j.collectionIds || []).forEach((id) => ids.push(id));
     pageToken = j.nextPageToken;
   } while (pageToken);
   return ids;
 }
 
-/* collectionPath is relative to the documents root, e.g. "logs" or "admins/abc123/history" for a
-   subcollection. Slashes are already path separators here, so each segment is escaped on its own. */
-async function listAllDocs(tok, collectionPath) {
-  const safePath = collectionPath.split('/').map(encodeURIComponent).join('/');
+async function listAllDocs(tok, collectionId) {
   const docs = []; let pageToken;
   do {
-    const u = new URL('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/' + safePath);
+    const u = new URL('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
     u.searchParams.set('pageSize', '300');
     if (pageToken) u.searchParams.set('pageToken', pageToken);
     const r = await fetch(u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
-    const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionPath);
+    const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
     (j.documents || []).forEach((d) => docs.push(d));
     pageToken = j.nextPageToken;
   } while (pageToken);
   return docs;
-}
-
-const DOC_PREFIX = 'projects/' + PROJECT + '/databases/(default)/documents/';
-
-/* Recursively walks one collection and every subcollection under every one of its documents, at any
-   depth, and adds each collection it finds (keyed by its full path) to "out". This is what lets the
-   backup include nested subcollections automatically, with no hand-maintained list. depth is a sane
-   defensive cap only — real data here is only a few levels deep at most. */
-async function walkCollection(tok, path, out, depth) {
-  if (depth > 12) return; /* defensive only; no real collection here nests anywhere near this deep */
-  const docs = await listAllDocs(tok, path);
-  out[path] = docs;
-  for (const doc of docs) {
-    const docRelPath = doc.name.slice(DOC_PREFIX.length);
-    const subIds = await listCollectionIds(tok, docRelPath);
-    for (const subId of subIds) await walkCollection(tok, docRelPath + '/' + subId, out, depth + 1);
-  }
 }
 
 export async function onRequestGet({ request, env }) {
@@ -123,7 +110,7 @@ export async function onRequestGet({ request, env }) {
   ids = ids.filter((id) => id.slice(0, 3) !== 'lg_');
   const collections = {};
   try {
-    for (const id of ids) await walkCollection(tok, id, collections, 0);
+    for (const id of ids) collections[id] = await listAllDocs(tok, id);
   } catch (e) { return json(500, { error: 'Backup stopped while reading "' + String((e && e.message) || e) + '".' }); }
   const counts = {}; let totalDocuments = 0;
   for (const id of Object.keys(collections)) { counts[id] = collections[id].length; totalDocuments += collections[id].length; }
