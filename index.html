@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v181';
+const APP_V='plant-v182';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5687,7 +5687,7 @@ function setupBody(){
    SR('Short gap warning','Highlight a reading when the gap since the last one is less than this. 0 = off.',NI('sGap','min',gp,0,240))+
    SR('Yesterday entries after midnight','After the new day starts, still allow entries for Yesterday (last shift) for this long. 0 = off.',NI('sPkGrace','min',pg,0,180))+
    '<h3 class="sgh">Planned job categories</h3><p class="muted small" style="margin:0 0 8px">Extra categories operators can pick for Planned jobs, for things that are not one of the lines or areas above (e.g. Electrical, Generators, Civil works). Renaming one keeps old jobs linked to it; keep at least one.</p><div class="jclist">'+c.jobCats.map(x=>jcRowHTML(x.name,x.id)).join('')+'</div><div class="row" style="margin-top:8px"><button type="button" class="btn sm jc-add">Add category</button></div>'+
-   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML();
+   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML()+backupCardHTML();
 }
 function zoneLimCard(a){
   const zp=a.params.find(p=>p.id==='zone'&&p.options),rp=a.params.find(p=>p.id==='result');if(!zp||!rp)return '';
@@ -5706,6 +5706,56 @@ function clearCardHTML(){
   return '<section class="card" style="border-left:6px solid var(--bad);margin-top:20px"><h2>Clear test data</h2><p class="muted small">Use this once, before the factory starts using the logbook for real. Setup, operators and passwords, spare parts and the maintenance schedule are kept. It cannot be undone.</p><div style="display:grid;gap:10px;margin:10px 0">'+
    ck('logs','Readings: hourly, packaging, laboratory and RO entries',true)+ck('notices','Messages from press to packaging',true)+ck('issues','Maintenance requests',true)+ck('hist','Maintenance history (Recent maintenance done)',true)+ck('tasks','Restart the maintenance schedule from today (last done = today)',true)+
    '</div><div class="row"><button type="button" class="btn big" id="sClear" style="border-color:var(--bad);color:var(--bad)">Clear selected data…</button></div><p class="muted small" id="clrMsg"></p></section>';
+}
+function lastBackupInfo(){try{return JSON.parse(localStorage.getItem('plant.lastBackup')||'null');}catch(e){return null;}}
+function backupCardHTML(){
+  if(!adminEff())return '';
+  const b=lastBackupInfo()||{};
+  const last=b.at?('Last backup from this device: '+dlbl(b.at)+' by '+esc(b.by||'?')+' · '+(b.docs||0)+' records.'):'No backup has been downloaded from this device yet.';
+  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Backup &amp; recovery</h2><p class="muted small">Download the factory\'s data (readings, jobs, messages, setup, accounts) as one file. Keep it somewhere safe, such as your computer or a drive. Do this regularly, and check now and then that a file still opens and restores correctly.</p>'+
+   '<p class="muted small" id="bkStatus" style="font-weight:600">'+esc(last)+'</p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn pri big" id="sBackupDl">Download backup now</button></div><p class="muted small" id="bkDlMsg"></p>'+
+   '<h3 class="sgh" style="margin-top:18px">Restore from backup (test project only)</h3><p class="muted small">Choose a backup file downloaded earlier. This writes the records into a separate, <b>non-production</b> Firebase project set up for this (see the comment at the top of functions/api/backup-restore.js) — never into this live factory database. Use it to check that a backup is actually good, by opening a throwaway copy of the app pointed at that test project afterwards. Recovering the real production database is a deliberate, manual procedure (see RECOVERY.md), not a button in this screen.</p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="sBackupFile" accept="application/json,.json" style="max-width:260px"><button type="button" class="btn big" id="sBackupGo">Restore to test project…</button></div><p class="muted small" id="bkRsMsg"></p></section>';
+}
+async function downloadBackup(){
+  if(!adminEff()){toast('Only the admin can download a backup.',true);return;}
+  if(!S.user||typeof S.user.backupExport!=='function'){toast('Backup is not available in this view.',true);return;}
+  const msg=$('#bkDlMsg'),btn=$('#sBackupDl');if(msg)msg.textContent='Preparing backup… this can take a little while.';if(btn)btn.disabled=true;
+  try{
+    const data=await S.user.backupExport();
+    const cols=data.collections||{};
+    const n=(typeof data.totalDocuments==='number')?data.totalDocuments:Object.keys(cols).reduce((s,k)=>s+(cols[k]||[]).length,0);
+    const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='twingulf-logbook-backup-'+ymd(new Date())+'.json';
+    document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+    if(msg)msg.textContent='Downloaded '+n+' records across '+Object.keys(cols).length+' collections, project '+esc(data.project||'')+', taken just now.';
+    toast('Backup downloaded.');
+    try{
+      const who=await S.user.info();const by=(who&&who.email)||'Admin',at=new Date().toISOString();
+      localStorage.setItem('plant.lastBackup',JSON.stringify({at,by,docs:n}));
+      const st=$('#bkStatus');if(st)st.textContent='Last backup from this device: just now by '+by+' · '+n+' records.';
+    }catch(e2){}
+  }catch(e){if(msg)msg.textContent='';toast(String(e&&e.message||e),true);}
+  if(btn)btn.disabled=false;
+}
+async function restoreBackupFlow(){
+  if(!adminEff()){toast('Only the admin can restore a backup.',true);return;}
+  if(!S.user||typeof S.user.backupRestore!=='function'){toast('Restore is not available in this view.',true);return;}
+  const f=$('#sBackupFile'),msg=$('#bkRsMsg');
+  if(!f||!f.files||!f.files[0]){toast('Choose a backup file first.',true);return;}
+  let data;
+  try{data=JSON.parse(await f.files[0].text());}catch(e){toast('That file is not a valid backup.',true);return;}
+  if(!data||typeof data.collections!=='object'){toast('That file is not a valid backup.',true);return;}
+  const cols=data.collections,n=(typeof data.totalDocuments==='number')?data.totalDocuments:Object.keys(cols).reduce((s,k)=>s+((cols[k]||[]).length),0);
+  const when=data.takenAt?dlbl(data.takenAt):'an unknown time';
+  if(!await ask({title:'Restore into the test project?',msg:'This writes up to '+n+' records (backup taken '+when+') into the separate test Firebase project configured on the server. It never touches this live factory database.',pw:!adminEff(),ok:'Yes, continue'}))return;
+  if(msg)msg.textContent='Restoring to the test project…';
+  try{
+    const r=await S.user.backupRestore(data);
+    if(msg)msg.textContent='Restored '+r.restored+' record'+(r.restored===1?'':'s')+' into '+esc(r.restoredTo||'the test project')+'.'+(r.failed&&r.failed.length?' '+r.failed.length+' failed.':'');
+    toast('Restored to the test project.');
+  }catch(e){if(msg)msg.textContent='';toast(String(e&&e.message||e),true);}
 }
 async function clearTest(){
   if(!adminEff()){toast('Only the admin can clear data.',true);return;}
@@ -5750,6 +5800,8 @@ function bindSetup(rootSel,lim){
   if((S.setupSec||'plant')==='ops'&&$('#opHost'))opsPanel($('#opHost'),true);
   if((S.setupSec||'plant')==='acct'&&$('#acctHost'))acctPanel($('#acctHost'));
   {const cl=$('#sClear');if(cl)cl.onclick=clearTest;}
+  {const dl=$('#sBackupDl');if(dl)dl.onclick=downloadBackup;}
+  {const rg=$('#sBackupGo');if(rg)rg.onclick=restoreBackupFlow;}
   const rs=$('#sReset');
   if(rs)rs.onclick=async()=>{if(!await ask({title:'Restore the starter setup?',msg:'Readings, limits and units return to the starter list. Operators are not changed.',ok:'Yes, restore'}))return;try{await S.db.doc('config/main').delete();S.setupEditing=false;toast('Starter setup restored.');}catch(e){toast(dbErr(e),true);}};
 }
