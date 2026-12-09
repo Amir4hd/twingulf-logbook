@@ -103,11 +103,34 @@
       if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
       return j;},
     backupExport:async()=>{
+      /* The server now hands out the backup in small pieces (a collection list, then one page per
+         collection) instead of building the whole thing in one request, since one giant request started
+         tripping Cloudflare's per-invocation CPU limit once the database grew past a few thousand
+         documents. This assembles the pieces back into the exact same {project,takenAt,counts,
+         totalDocuments,collections} shape the rest of the app (the download button, restore) already
+         expects, so nothing else needed to change. */
       const u=await signedIn();const tok=await u.getIdToken();
-      let r;try{r=await fetch('/api/backup-export',{headers:{Authorization:'Bearer '+tok}});}catch(e){throw new Error('No connection to the server.');}
-      let j={};try{j=await r.json();}catch(e){}
-      if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
-      return j;},
+      const call=async(qs)=>{
+        let r;try{r=await fetch('/api/backup-export'+(qs||''),{headers:{Authorization:'Bearer '+tok}});}catch(e){throw new Error('No connection to the server.');}
+        let j={};try{j=await r.json();}catch(e){}
+        if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
+        return j;};
+      const list=await call('');
+      const ids=Array.isArray(list.collections)?list.collections:[];
+      const collections={};
+      for(const id of ids){
+        const docs=[];let pageToken;
+        do{
+          const qs='?collection='+encodeURIComponent(id)+(pageToken?'&pageToken='+encodeURIComponent(pageToken):'');
+          const page=await call(qs);
+          (page.documents||[]).forEach(d=>docs.push(d));
+          pageToken=page.nextPageToken||null;
+        }while(pageToken);
+        collections[id]=docs;
+      }
+      const counts={};let totalDocuments=0;
+      for(const id of Object.keys(collections)){counts[id]=collections[id].length;totalDocuments+=collections[id].length;}
+      return {project:list.project,takenAt:list.takenAt,counts,totalDocuments,collections};},
     backupRestore:async(payload)=>{
       const u=await signedIn();const tok=await u.getIdToken();
       let r;try{r=await fetch('/api/backup-restore',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:JSON.stringify(payload)});}catch(e){throw new Error('No connection to the server.');}

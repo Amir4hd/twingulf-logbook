@@ -13,18 +13,24 @@
 
    Collections are discovered automatically at the top level (listCollectionIds), so a forgotten
    collection can't silently be left out — but this does NOT recurse into subcollections under
-   individual documents. An earlier version tried that (one extra listCollectionIds call per document)
-   and it ran straight into Cloudflare Workers' own per-invocation subrequest limit on any real amount of
-   data ("Too many subrequests by single Worker invocation"). It was reverted rather than patched, because
-   this app's own firestore.rules confirm every collection the Logbook itself uses (logs, notices,
-   maint_tasks, accounts, config, hr, parts, issues, etc.) is flat — the one subcollection pattern in the
-   whole file (lg_ws/{uid}/...) belongs to Twin Gulf Logistics, a separate app, and is excluded below. If
-   this schema ever gains real subcollections, true recursive completeness belongs to Google's own managed
-   export (gcloud firestore export / the planned automatic nightly backup), which runs outside Workers
-   entirely and has no such ceiling — not to a hand-rolled per-document REST walk.
+   individual documents. This app's own firestore.rules confirm every collection the Logbook itself
+   uses (logs, notices, maint_tasks, accounts, config, hr, parts, issues, etc.) is flat — the one
+   subcollection pattern in the whole file (lg_ws/{uid}/...) belongs to Twin Gulf Logistics, a
+   separate app, and is excluded below. If this schema ever gains real subcollections, true recursive
+   completeness belongs to Google's own managed export (gcloud firestore export / the planned
+   automatic nightly backup), not to a hand-rolled per-document REST walk.
 
-   The result's "counts"/"totalDocuments" are backup metadata only; the restore endpoint recomputes its
-   own counts from the file rather than trusting these. */
+   ONE REQUEST = ONE SMALL UNIT OF WORK, so no single call can build up enough CPU time to trip
+   Cloudflare Workers' per-invocation CPU limit ("Worker exceeded resource limits", error 1102) —
+   this actually happened once the database grew past about 2,500 documents, when the previous
+   version built the *entire* backup (every collection, every page) inside one request. Now:
+     - GET  /api/backup-export                                    -> { project, takenAt, collections: [ids] }
+     - GET  /api/backup-export?collection=NAME&pageToken=TOKEN     -> { collection, documents, nextPageToken }
+   The caller (platform.js's backupExport(), or the daily scheduled job) lists the collections first,
+   then pages through each one (Firestore's own 300-doc page size) and assembles the final
+   { project, takenAt, counts, totalDocuments, collections } object client-side — exactly the same
+   shape the old single-request version returned, so nothing downstream (the download button, the
+   restore function, the backup file format itself) needed to change. */
 const PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 
@@ -38,12 +44,10 @@ function readKey(env) {
   return JSON.parse(raw);
 }
 
-/* Signing a fresh JWT (RSASSA-PKCS1-v1_5 over a 2048-bit key) costs real CPU time, and Cloudflare Workers
-   bills CPU time per invocation against a hard limit ("Worker exceeded resource limits" / error 1102 when
-   it's hit). Google's access tokens are valid for about an hour, so when this isolate is warm (reused for
-   a nearby call — the next backup-restore batch, a retried download, etc.) we reuse the one already signed
-   instead of re-signing from scratch every time. A cold isolate still signs once, same as before; this only
-   removes repeat work, never changes what's returned. */
+/* Signing a fresh JWT (RSASSA-PKCS1-v1_5 over a 2048-bit key) costs real CPU time. Google's access
+   tokens are valid for about an hour, so when this isolate is warm (reused for a nearby call — the
+   next page, the next backup-restore batch, etc.) it reuses the one already signed instead of
+   re-signing from scratch every time. A cold isolate still signs once, same as before. */
 let cachedToken = null, cachedExpiry = 0;
 
 async function accessToken(sa) {
@@ -84,7 +88,9 @@ async function whoAmI(idToken) {
   return j.users[0].localId;
 }
 
-/* Lists every top-level collection in the database, so a forgotten collection can't silently be left out. */
+/* Lists every top-level collection in the database, so a forgotten collection can't silently be left out.
+   (One request, possibly a couple of pages if there are ever hundreds of collections — negligible CPU
+   cost either way, since this returns only names, never documents.) */
 async function listCollectionIds(tok) {
   const ids = []; let pageToken;
   do {
@@ -99,18 +105,16 @@ async function listCollectionIds(tok) {
   return ids;
 }
 
-async function listAllDocs(tok, collectionId) {
-  const docs = []; let pageToken;
-  do {
-    const u = new URL('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
-    u.searchParams.set('pageSize', '300');
-    if (pageToken) u.searchParams.set('pageToken', pageToken);
-    const r = await fetch(u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
-    const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
-    (j.documents || []).forEach((d) => docs.push(d));
-    pageToken = j.nextPageToken;
-  } while (pageToken);
-  return docs;
+/* Fetches exactly ONE page (Firestore's own page size, 300 docs) of one collection — never loops
+   across pages itself. The caller drives the paging, one request per page, so a single invocation's
+   CPU time stays bounded no matter how large any one collection grows. */
+async function listOnePage(tok, collectionId, pageToken) {
+  const u = new URL('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
+  u.searchParams.set('pageSize', '300');
+  if (pageToken) u.searchParams.set('pageToken', pageToken);
+  const r = await fetch(u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
+  const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
+  return { documents: j.documents || [], nextPageToken: j.nextPageToken || null };
 }
 
 export async function onRequestGet({ request, env }) {
@@ -130,16 +134,23 @@ export async function onRequestGet({ request, env }) {
     try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
     try { if (!(await isAdminDoc(uid, tok))) return json(403, { error: 'Only the admin can download a backup.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
   }
-  let ids;
-  try { ids = await listCollectionIds(tok); } catch (e) { return json(500, { error: 'Could not list the database\'s collections.' }); }
-  /* Twin Gulf Logistics (a separate app) shares this Firebase project but keeps its own "lg_*" collections; leave them out of the Logbook backup. */
-  ids = ids.filter((id) => id.slice(0, 3) !== 'lg_');
-  const collections = {};
-  try {
-    for (const id of ids) collections[id] = await listAllDocs(tok, id);
-  } catch (e) { return json(500, { error: 'Backup stopped while reading "' + String((e && e.message) || e) + '".' }); }
-  const counts = {}; let totalDocuments = 0;
-  for (const id of Object.keys(collections)) { counts[id] = collections[id].length; totalDocuments += collections[id].length; }
-  return json(200, { project: PROJECT, takenAt: new Date().toISOString(), counts, totalDocuments, collections });
+
+  const url = new URL(request.url);
+  const collection = url.searchParams.get('collection');
+
+  if (!collection) {
+    /* Step 1: just the list of collections to back up — no documents yet. */
+    let ids;
+    try { ids = await listCollectionIds(tok); } catch (e) { return json(500, { error: 'Could not list the database\'s collections.' }); }
+    /* Twin Gulf Logistics (a separate app) shares this Firebase project but keeps its own "lg_*" collections; leave them out of the Logbook backup. */
+    ids = ids.filter((id) => id.slice(0, 3) !== 'lg_');
+    return json(200, { project: PROJECT, takenAt: new Date().toISOString(), collections: ids });
+  }
+
+  /* Step 2 (repeated by the caller, once per page, for each collection): one page of one collection. */
+  const pageToken = url.searchParams.get('pageToken') || undefined;
+  let page;
+  try { page = await listOnePage(tok, collection, pageToken); } catch (e) { return json(500, { error: 'Backup stopped while reading "' + String((e && e.message) || e) + '".' }); }
+  return json(200, { project: PROJECT, collection, documents: page.documents, nextPageToken: page.nextPageToken });
 }
 export async function onRequest() { return json(405, { error: 'Use GET.' }); }
