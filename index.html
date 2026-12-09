@@ -1369,7 +1369,7 @@ function go(view,areaId,tab){
   if(view==='mplace'&&S.tab!=='maint'&&S.tab!=='issues'&&S.tab!=='done'&&S.tab!=='parts'&&S.tab!=='jobs'&&S.tab!=='orders')S.tab='issues';
   if(view==='mplace'&&S.tab==='parts'&&!S.partsOnly)S.tab='issues';
   if(view==='mplace'&&S.partsOnly&&S.tab!=='orders')S.tab='parts';
-  unsub('day');unsub('regr');unsub('sumLogs');unsub('sumHist');unsub('areaIss');unsub('logs');unsub('issues');unsub('tasks');unsub('hist');unsub('devs');unsub('parts');unsub('moves');unsub('labA');unsub('labB');unsub('rawM');unsub('rawS');unsub('rawG');unsub('pkO');unsub('pkM');unsub('pkYM');unsub('pkYS');unsub('pkS');if(view!=='sanc'){unsub('hrE');unsub('hrC');unsub('hrS');}if(view!=='home')unsub('hrB');if(view!=='rm')S.rm=null;if(view!=='raw')S.raw=null;if(view!=='packm')S.pk=null;S.opsDraft=null;S.acctDraft=null;
+  unsub('day');unsub('regr');unsub('sumLogs');unsub('sumHist');unsub('areaIss');unsub('logs');unsub('issues');unsub('tasks');unsub('hist');unsub('devs');unsub('parts');unsub('moves');unsub('labA');unsub('labB');unsub('rawM');unsub('rawS');unsub('rawG');unsub('pkO');unsub('pkM');unsub('pkYM');unsub('pkYS');unsub('pkS');if(view!=='admin')unsub('driveBk');if(view!=='sanc'){unsub('hrE');unsub('hrC');unsub('hrS');}if(view!=='home')unsub('hrB');if(view!=='rm')S.rm=null;if(view!=='raw')S.raw=null;if(view!=='packm')S.pk=null;S.opsDraft=null;S.acctDraft=null;
   S.view=view;ensureNoticeSub();S.areaId=areaId||null;
   if(tab)S.tab=tab;
   if(view==='area'){S.date=S.today;S.hour=effH();S.lastHour=effH();S.day=null;S.dirty=false;S.editKey=null;S.unlock=null;S.entryOpen=false;lsSet('plant.view','area:'+areaId);}
@@ -4144,6 +4144,7 @@ function paintTab(){
   if(S.tab==='notices')paintNtTab();
   if(S.tab==='devices')paintDevices();
   if(S.tab==='points'&&S.pt.rows===null&&!S.pt.loading)ptLoad();else if(S.tab==='points')paintPoints();
+  if(S.tab==='setup'){ensureDriveBackupSub();paintDriveBackup();}
 }
 function bindTab(){
   if(S.tab==='overview'){
@@ -5687,7 +5688,7 @@ function setupBody(){
    SR('Short gap warning','Highlight a reading when the gap since the last one is less than this. 0 = off.',NI('sGap','min',gp,0,240))+
    SR('Yesterday entries after midnight','After the new day starts, still allow entries for Yesterday (last shift) for this long. 0 = off.',NI('sPkGrace','min',pg,0,180))+
    '<h3 class="sgh">Planned job categories</h3><p class="muted small" style="margin:0 0 8px">Extra categories operators can pick for Planned jobs, for things that are not one of the lines or areas above (e.g. Electrical, Generators, Civil works). Renaming one keeps old jobs linked to it; keep at least one.</p><div class="jclist">'+c.jobCats.map(x=>jcRowHTML(x.name,x.id)).join('')+'</div><div class="row" style="margin-top:8px"><button type="button" class="btn sm jc-add">Add category</button></div>'+
-   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML()+backupCardHTML();
+   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML()+backupCardHTML()+driveBackupCardHTML();
 }
 function zoneLimCard(a){
   const zp=a.params.find(p=>p.id==='zone'&&p.options),rp=a.params.find(p=>p.id==='result');if(!zp||!rp)return '';
@@ -5757,20 +5758,63 @@ async function restoreBackupFlow(){
      A batch of 30 stays safely under that ceiling regardless of which Cloudflare plan this is on. */
   const BATCH=30;
   let restored=0,failed=0,restoredTo='';
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   for(let i=0;i<flat.length;i+=BATCH){
     const slice=flat.slice(i,i+BATCH),payload={collections:{}};
     for(const [cid,d] of slice){(payload.collections[cid]=payload.collections[cid]||[]).push(d);}
     if(msg)msg.textContent='Restoring… '+Math.min(i+BATCH,flat.length)+' of '+flat.length+' records.';
-    try{
-      const r=await S.user.backupRestore(payload);
-      restored+=r.restored||0;failed+=(r.failed&&r.failed.length)||0;restoredTo=r.restoredTo||restoredTo;
-    }catch(e){
-      if(msg)msg.textContent='Stopped after '+restored+' of '+flat.length+' records: '+String(e&&e.message||e);
+    /* A lone batch can hit a transient hiccup (edge blip, momentary 503) under this many back-to-back
+       requests. Retry the same batch a few times with a growing pause before giving up on it. */
+    let lastErr=null,r=null;
+    for(let attempt=0;attempt<4;attempt++){
+      if(attempt>0){
+        if(msg)msg.textContent='Retrying batch '+(Math.floor(i/BATCH)+1)+' (attempt '+(attempt+1)+')… '+Math.min(i+BATCH,flat.length)+' of '+flat.length+' records.';
+        await sleep([0,1000,3000,8000][attempt]);
+      }
+      try{r=await S.user.backupRestore(payload);lastErr=null;break;}catch(e){lastErr=e;r=null;}
+    }
+    if(!r){
+      if(msg)msg.textContent='Stopped after '+restored+' of '+flat.length+' records: '+String(lastErr&&lastErr.message||lastErr)+'. This can be a brief server hiccup — pressing "Restore to test project…" again is safe and will simply re-write records that already succeeded.';
       toast('Restore stopped partway through.',true);return;
     }
+    restored+=r.restored||0;failed+=(r.failed&&r.failed.length)||0;restoredTo=r.restoredTo||restoredTo;
+    await sleep(350); /* a small pause between batches so this doesn't look like a burst attack to the edge */
   }
   if(msg)msg.textContent='Restored '+restored+' record'+(restored===1?'':'s')+' into '+esc(restoredTo||'the test project')+'.'+(failed?' '+failed+' failed.':'');
   toast(failed?'Restored with some failures — see the message above.':'Restored to the test project.');
+}
+function ensureDriveBackupSub(){
+  const want=!!(S.db&&adminEff()&&S.view==='admin'&&S.tab==='setup'&&(S.setupSec||'plant')==='plant');
+  if(!want){unsub('driveBk');return;}
+  if(S.subs.driveBk)return;
+  resub('driveBk',()=>S.db.doc('config/driveBackupStatus').onSnapshot(sn=>{
+    S.driveBk=sn.exists?sn.data():null;S.driveBkErr=null;paintDriveBackup();
+  },e=>{S.driveBk=null;S.driveBkErr=dbErr(e);paintDriveBackup();}));
+}
+function fmtBytes(n){
+  if(typeof n!=='number'||isNaN(n))return '';
+  if(n<1024)return n+' B';
+  if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+  if(n<1024*1024*1024)return (n/1024/1024).toFixed(1)+' MB';
+  return (n/1024/1024/1024).toFixed(2)+' GB';
+}
+function driveBackupCardHTML(){
+  if(!adminEff())return '';
+  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Google Drive automatic backup</h2><p class="muted small">Runs on its own every night, independent of this device, this browser, this Claude account or Claude subscription. Keeps the last 30 daily copies, the last 12 monthly copies, and one copy a year forever, in a "Twin Gulf Logbook Backups" folder in Google Drive. The manual backup button above still works as before.</p><div id="driveBkBody" class="muted small" style="line-height:1.7">Loading…</div></section>';
+}
+function paintDriveBackup(){
+  const el=$('#driveBkBody');if(!el)return;
+  const d=S.driveBk;
+  if(!d){el.innerHTML=S.driveBkErr?('Could not load status: '+esc(S.driveBkErr)):'No automatic backup has completed yet. The first run happens overnight.';return;}
+  const ok=d.driveBackupOk!==false;
+  const rows=[];
+  rows.push('<div style="font-weight:600;color:'+(ok?'var(--ok)':'var(--bad)')+'">'+(ok?'✓ Working':'✗ Last attempt failed')+'</div>');
+  if(d.driveBackupLastSuccessAt)rows.push('Last successful backup: '+esc(dlbl(d.driveBackupLastSuccessAt))+(d.driveBackupDateLabel?' (for '+esc(d.driveBackupDateLabel)+')':''));
+  if(d.driveBackupFileName)rows.push('File: '+esc(d.driveBackupFileName));
+  if(typeof d.driveBackupSizeBytes==='number')rows.push('Size: '+esc(fmtBytes(d.driveBackupSizeBytes)));
+  if(typeof d.driveBackupTotalDocuments==='number')rows.push('Records backed up: '+d.driveBackupTotalDocuments);
+  if(d.driveBackupError)rows.push('<span style="color:var(--bad)">Last error: '+esc(d.driveBackupError)+(d.driveBackupLastAttemptAt?' ('+esc(dlbl(d.driveBackupLastAttemptAt))+')':'')+'</span>');
+  el.innerHTML=rows.join('<br>');
 }
 async function clearTest(){
   if(!adminEff()){toast('Only the admin can clear data.',true);return;}

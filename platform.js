@@ -110,11 +110,19 @@
          totalDocuments,collections} shape the rest of the app (the download button, restore) already
          expects, so nothing else needed to change. */
       const u=await signedIn();const tok=await u.getIdToken();
+      const sleep=ms=>new Promise(res=>setTimeout(res,ms));
       const call=async(qs)=>{
-        let r;try{r=await fetch('/api/backup-export'+(qs||''),{headers:{Authorization:'Bearer '+tok}});}catch(e){throw new Error('No connection to the server.');}
-        let j={};try{j=await r.json();}catch(e){}
-        if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
-        return j;};
+        /* A lone page can hit a transient hiccup under this many back-to-back requests (15+ collections,
+           some spanning several pages). Retry with a growing pause before giving up on it. */
+        let lastErr=null;
+        for(let attempt=0;attempt<4;attempt++){
+          if(attempt>0)await sleep([0,1000,3000,8000][attempt]);
+          let r;try{r=await fetch('/api/backup-export'+(qs||''),{headers:{Authorization:'Bearer '+tok}});}catch(e){lastErr=new Error('No connection to the server.');continue;}
+          let j={};try{j=await r.json();}catch(e){}
+          if(!r.ok){lastErr=new Error(j.error||('The server refused (code '+r.status+').'));continue;}
+          return j;
+        }
+        throw lastErr;};
       const list=await call('');
       const ids=Array.isArray(list.collections)?list.collections:[];
       const collections={};
@@ -125,6 +133,7 @@
           const page=await call(qs);
           (page.documents||[]).forEach(d=>docs.push(d));
           pageToken=page.nextPageToken||null;
+          await sleep(250); /* small pause between pages so this doesn't look like a burst to the edge */
         }while(pageToken);
         collections[id]=docs;
       }

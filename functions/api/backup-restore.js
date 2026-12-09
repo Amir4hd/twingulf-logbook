@@ -26,8 +26,16 @@ function readSA(raw) {
   return JSON.parse(s);
 }
 
+/* Cloudflare commonly reuses the same isolate for several requests in quick succession from the same
+   client (exactly the pattern the restore flow makes — many small batches, back to back). Caching the
+   token here at module scope means only the first batch of a restore run pays for the RSA sign + token
+   exchange; later batches in the same run usually find a still-valid cached token and skip both. */
+const tokenCache = new Map();
 async function accessToken(sa) {
   const now = Math.floor(Date.now() / 1000);
+  const cacheKey = sa.client_email || sa.project_id || 'sa';
+  const cached = tokenCache.get(cacheKey);
+  if (cached && now < cached.expiry - 60) return cached.token;
   const head = b64uText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64uText(JSON.stringify({
     iss: sa.client_email, sub: sa.client_email, aud: 'https://oauth2.googleapis.com/token',
@@ -44,6 +52,7 @@ async function accessToken(sa) {
   });
   const j = await r.json();
   if (!r.ok || !j.access_token) throw new Error('token');
+  tokenCache.set(cacheKey, { token: j.access_token, expiry: now + (Number(j.expires_in) || 3600) });
   return j.access_token;
 }
 
