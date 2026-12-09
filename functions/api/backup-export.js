@@ -38,8 +38,17 @@ function readKey(env) {
   return JSON.parse(raw);
 }
 
+/* Signing a fresh JWT (RSASSA-PKCS1-v1_5 over a 2048-bit key) costs real CPU time, and Cloudflare Workers
+   bills CPU time per invocation against a hard limit ("Worker exceeded resource limits" / error 1102 when
+   it's hit). Google's access tokens are valid for about an hour, so when this isolate is warm (reused for
+   a nearby call — the next backup-restore batch, a retried download, etc.) we reuse the one already signed
+   instead of re-signing from scratch every time. A cold isolate still signs once, same as before; this only
+   removes repeat work, never changes what's returned. */
+let cachedToken = null, cachedExpiry = 0;
+
 async function accessToken(sa) {
   const now = Math.floor(Date.now() / 1000);
+  if (cachedToken && now < cachedExpiry - 60) return cachedToken;
   const head = b64uText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64uText(JSON.stringify({
     iss: sa.client_email, sub: sa.client_email, aud: 'https://oauth2.googleapis.com/token',
@@ -56,7 +65,9 @@ async function accessToken(sa) {
   });
   const j = await r.json();
   if (!r.ok || !j.access_token) throw new Error('token');
-  return j.access_token;
+  cachedToken = j.access_token;
+  cachedExpiry = now + (Number(j.expires_in) || 3600);
+  return cachedToken;
 }
 
 async function isAdminDoc(uid, tok) {
