@@ -26,6 +26,27 @@ not yet enabled; nothing below is turned on until you say so.
 Both run through a Cloudflare Pages Function that holds the Firebase service-account key as a
 server-side secret — the key is never sent to the browser.
 
+## Daily automatic download to your PC (no Blaze needed)
+
+Separate from both the manual button above and the Blaze-only nightly export below: a scheduled Claude
+task calls the same `/api/backup-export` endpoint once a day and writes the resulting JSON file straight
+into a folder on your computer. This needed no Firebase plan change — it runs entirely on the existing
+(free) Cloudflare Pages Function.
+
+Since no admin is logged in when the schedule fires, the endpoint accepts a second way in: a fixed
+automation token sent as an `X-Backup-Token` header, checked against the `BACKUP_AUTOMATION_TOKEN`
+Cloudflare secret. This token is unrelated to the Firebase service-account key and to any admin's
+password — it only ever grants read access to this one backup endpoint.
+
+**One-time setup:**
+1. Cloudflare > Workers & Pages > your project > Settings > Variables and Secrets > Add.
+   Type **Secret**, name `BACKUP_AUTOMATION_TOKEN`. Value: the generated token (kept only in the Claude
+   scheduled task's own instructions, not written elsewhere in this repo).
+2. Cloudflare > Deployments > latest Production row > Retry deployment (so the new secret takes effect).
+
+If this secret is ever removed from Cloudflare, the automated daily download simply stops working (with
+an auth error) — the admin's own in-app "Download backup now" button is completely unaffected either way.
+
 ### One-time setup for "Restore to test project"
 
 1. Go to https://console.firebase.google.com → **Create a project**. Any name (e.g.

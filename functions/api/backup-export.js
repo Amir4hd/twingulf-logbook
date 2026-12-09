@@ -4,6 +4,13 @@
    sent to the browser. Every document keeps Firestore's own typed field format exactly as returned, so
    every data type (text, number, boolean, timestamp, geopoint, reference, array, map) survives round-trip.
 
+   Two ways to call this: (1) a signed-in admin's ID token (Authorization: Bearer ...), checked against
+   the admins/{uid} Firestore doc, exactly as before; or (2) a fixed automation token in an X-Backup-Token
+   header, for the daily scheduled backup, which has no admin logged in to present an ID token. That token
+   is its own separate Cloudflare secret (BACKUP_AUTOMATION_TOKEN) — unrelated to the service account and
+   to any admin's password — and it only ever grants read access to this one backup endpoint, nothing else.
+   If BACKUP_AUTOMATION_TOKEN is not set in Cloudflare, that path is simply never available.
+
    Collections are discovered automatically at the top level (listCollectionIds), so a forgotten
    collection can't silently be left out — but this does NOT recurse into subcollections under
    individual documents. An earlier version tried that (one extra listCollectionIds call per document)
@@ -98,12 +105,20 @@ async function listAllDocs(tok, collectionId) {
 export async function onRequestGet({ request, env }) {
   let sa;
   try { sa = readKey(env); } catch (e) { return json(500, { error: 'Server setup missing: add FIREBASE_SERVICE_ACCOUNT in Cloudflare Pages.' }); }
-  const idToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-  let uid;
-  try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
+
+  const autoHeader = String(request.headers.get('X-Backup-Token') || '');
+  const autoSecret = String(env.BACKUP_AUTOMATION_TOKEN || '');
+  const isAutomation = !!(autoSecret && autoHeader && autoHeader === autoSecret);
+
   let tok;
   try { tok = await accessToken(sa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
-  try { if (!(await isAdminDoc(uid, tok))) return json(403, { error: 'Only the admin can download a backup.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
+
+  if (!isAutomation) {
+    const idToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    let uid;
+    try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
+    try { if (!(await isAdminDoc(uid, tok))) return json(403, { error: 'Only the admin can download a backup.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
+  }
   let ids;
   try { ids = await listCollectionIds(tok); } catch (e) { return json(500, { error: 'Could not list the database\'s collections.' }); }
   /* Twin Gulf Logistics (a separate app) shares this Firebase project but keeps its own "lg_*" collections; leave them out of the Logbook backup. */
