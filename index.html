@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v188';
+const APP_V='plant-v189';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5675,7 +5675,7 @@ function setupBody(){
   if(sec==='ck')return menu+ckSetupHTML()+'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save cooking test</button></div>';
   if(sec==='ops')return menu+'<div id="opHost"></div>'+(S.opsView==='hist'?'':'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save operators</button></div>');
   if(sec==='acct')return menu+'<div id="acctHost"></div><div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save account passwords</button></div>';
-  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+clearCardHTML()+backupCardHTML()+driveBackupCardHTML();
+  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+backupCardHTML()+driveBackupCardHTML();
   const a=c.areas.find(x=>x.id===sec);
   if(a)return menu+'<section class="card scard" data-area="'+esc(a.id)+'"><header class="shead"><div class="sic" aria-hidden="true">'+setIco((SET_CATS.find(k=>k[2].indexOf(a.id)>=0)||[0,'other'])[1])+'</div><div><h2>'+esc(a.name)+'</h2><p class="muted">Limits that are blank are not checked. “Σ” marks a reading that is a total for the hour (packs, kg) and is added up into daily totals. Type the normal min and max for each reading and the app will flag values outside them.</p></div></header>'+
     '<div class="prow h"><span>Reading</span><span>Group</span><span>Unit</span><span>Min</span><span>Max</span><span>Σ</span></div><div class="plist">'+a.params.filter(p=>!(String(a.id).indexOf('pack_')===0&&WIN_IDS.indexOf(p.id)>=0)).map(paramRow).join('')+'</div>'+
@@ -5696,7 +5696,7 @@ function setupBody(){
    SR('Short gap warning','Highlight a reading when the gap since the last one is less than this. 0 = off.',NI('sGap','min',gp,0,240))+
    SR('Yesterday entries after midnight','After the new day starts, still allow entries for Yesterday (last shift) for this long. 0 = off.',NI('sPkGrace','min',pg,0,180))+
    '<h3 class="sgh">Planned job categories</h3><p class="muted small" style="margin:0 0 8px">Extra categories operators can pick for Planned jobs, for things that are not one of the lines or areas above (e.g. Electrical, Generators, Civil works). Renaming one keeps old jobs linked to it; keep at least one.</p><div class="jclist">'+c.jobCats.map(x=>jcRowHTML(x.name,x.id)).join('')+'</div><div class="row" style="margin-top:8px"><button type="button" class="btn sm jc-add">Add category</button></div>'+
-   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>';
+   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML();
 }
 function zoneLimCard(a){
   const zp=a.params.find(p=>p.id==='zone'&&p.options),rp=a.params.find(p=>p.id==='result');if(!zp||!rp)return '';
