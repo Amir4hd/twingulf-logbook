@@ -1,8 +1,8 @@
 # Backup & recovery
 
-This covers two things: the self-serve backup button already in the app (Setup, admin only), and the
-automatic nightly backup that needs the project upgraded to Firebase's "Blaze" (pay-as-you-go) plan —
-not yet enabled; nothing below is turned on until you say so.
+This covers three things: the self-serve backup button already in the app (Setup, admin only); the
+**live, fully automatic nightly backup to Google Drive**, which needs no Blaze upgrade at all; and what
+to do for an actual production restore.
 
 ## What's already live: manual backup (in the app)
 
@@ -26,26 +26,47 @@ not yet enabled; nothing below is turned on until you say so.
 Both run through a Cloudflare Pages Function that holds the Firebase service-account key as a
 server-side secret — the key is never sent to the browser.
 
-## Daily automatic download to your PC (no Blaze needed)
+## Automatic nightly backup to Google Drive (live, no Blaze needed)
 
-Separate from both the manual button above and the Blaze-only nightly export below: a scheduled Claude
-task calls the same `/api/backup-export` endpoint once a day and writes the resulting JSON file straight
-into a folder on your computer. This needed no Firebase plan change — it runs entirely on the existing
-(free) Cloudflare Pages Function.
+A dedicated Cloudflare Worker, **`twingulf-logbook-drive-backup`**, runs completely independently of this
+Pages project, your PC, your browser, and any Claude account or subscription — it has its own Cron
+Trigger and its own copy of the Firebase service-account key, so it keeps running even if everything else
+is closed. It needs no Firebase plan change; it runs entirely on Cloudflare's free Workers plan plus a
+free Workers KV namespace for its own small bit of job-progress state.
 
-Since no admin is logged in when the schedule fires, the endpoint accepts a second way in: a fixed
-automation token sent as an `X-Backup-Token` header, checked against the `BACKUP_AUTOMATION_TOKEN`
-Cloudflare secret. This token is unrelated to the Firebase service-account key and to any admin's
-password — it only ever grants read access to this one backup endpoint.
+**What it does, every night** (triggered `*/5 22,23,0,1,2 * * *` — every 5 minutes through the nightly
+window, so it reliably catches the database wherever it is in that window, but only ever completes one
+backup per calendar day):
+1. Reads every top-level collection from the live Firestore database (same `lg_*`-excluding logic as the
+   manual backup), a bounded number of pages per invocation so it never trips Cloudflare's per-invocation
+   CPU/time limits even as the database grows.
+2. Assembles the same `{project, takenAt, counts, totalDocuments, collections}` JSON shape as the manual
+   backup/restore already use — so the restore path, and the "is this file good" checks, are identical
+   either way.
+3. Uploads the finished file to Google Drive, into a folder named **"Twin Gulf Logbook Backups"**, under
+   a **Daily** subfolder (and copies into **Monthly** on the 1st of the month, **Annual** on Jan 1).
+4. **Validates the upload** (checks the uploaded file's size matches exactly) before anything else happens
+   — a bad upload is never allowed to look like a success.
+5. Only after validating, prunes old copies: keeps the most recent **30** in Daily, **12** in Monthly, and
+   every Annual copy forever.
+6. Writes a status record to Firestore (`config/driveBackupStatus`) — this is what **Setup → Plant →
+   "Google Drive automatic backup"** reads to show you whether it's working, the last success time, file
+   name/size, document count, and any error.
 
-**One-time setup:**
-1. Cloudflare > Workers & Pages > your project > Settings > Variables and Secrets > Add.
-   Type **Secret**, name `BACKUP_AUTOMATION_TOKEN`. Value: the generated token (kept only in the Claude
-   scheduled task's own instructions, not written elsewhere in this repo).
-2. Cloudflare > Deployments > latest Production row > Retry deployment (so the new secret takes effect).
+**Authentication**: a Google Cloud OAuth app (project `twingulf-logbook-backups`, `drive.file` scope only
+— it can only see files it creates itself, nothing else in your Drive) issued a refresh token that does
+not expire on its own, stored as a Cloudflare secret; the Worker exchanges it for a short-lived access
+token on its own, automatically, every time it runs. Nothing needs manual renewal.
 
-If this secret is ever removed from Cloudflare, the automated daily download simply stops working (with
-an auth error) — the admin's own in-app "Download backup now" button is completely unaffected either way.
+**One-time setup** (already done): Worker created, KV namespace `twingulf-backup-state` bound as
+`BACKUP_KV`, Cron Trigger set, and five secrets set on the Worker: `FIREBASE_SERVICE_ACCOUNT`,
+`GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`,
+`BACKUP_AUTOMATION_TOKEN` (a separate random token, unrelated to any admin password, that lets a manual
+test call `/run-once` or `/status` on the Worker directly).
+
+If this Worker is ever accidentally deleted or its secrets cleared, the nightly Drive backup simply stops
+(and the admin panel's status card will show it as failing/stale) — the admin's own in-app "Download
+backup now" button, and everything else about the Logbook, is completely unaffected either way.
 
 ### One-time setup for "Restore to test project"
 
@@ -71,31 +92,38 @@ Until both secrets are set, "Restore to test project…" fails with a clear mess
    computer, not a factory tablet.
 4. Confirm job counts, recent messages, operator lists, etc. look right.
 5. Do this roughly monthly, so you know the backups are good *before* a day you actually need one.
+6. When you're done checking, clear the test project back out so it's empty for next time: Firebase
+   Console → that test project → Firestore Database → open each collection → **⋮ → Delete collection**
+   (repeat for every collection listed). There's no "delete all" button — this is the only built-in way
+   to clear a Firestore database from the console. The test project itself, and its service-account key,
+   can stay set up for the next check.
 
 ## Recovering the real production database (manual, deliberate — not a button)
 
 This is only for real data loss. It is intentionally a few manual steps, not a single click, so it can't
 happen by accident.
 
-1. **Take a fresh backup first**, even if the database looks broken — Setup → Download backup now (or, if
-   the automatic export below is already enabled, the most recent nightly export). You want a snapshot of
-   the *current* bad state before touching anything, in case the restore itself needs undoing.
-2. Confirm which backup you're restoring from and when it was taken (the Setup download shows this; a
-   nightly GCS export is named with its date).
-3. Restoring the actual production Firestore data is done with Google's own tool, from a machine with
-   `gcloud` installed and signed in to this Firebase project as an owner/editor:
-   ```
-   gcloud firestore import gs://<your-backup-bucket>/<export-folder> --project=twingulf-logbook-a06fa
-   ```
-   This only exists once the automatic export (below) has been enabled — a manual JSON backup downloaded
-   from the app isn't in the format `gcloud firestore import` expects. If you only have a manual JSON
-   backup, restoring it into production would need writing a dedicated one-off script run by you with
-   your own credentials — ask for this explicitly if it's ever needed; it is not built into the app, on
-   purpose.
+1. **Take a fresh backup first**, even if the database looks broken — Setup → Download backup now (or the
+   latest file in Google Drive → "Twin Gulf Logbook Backups" → Daily/Monthly/Annual). You want a snapshot
+   of the *current* bad state before touching anything, in case the restore itself needs undoing.
+2. Confirm which backup you're restoring from and when it was taken (the Setup download, and every Drive
+   backup's filename, both carry the date).
+3. Both the manual download and the Google Drive backup produce the exact same JSON shape — the format
+   Firestore's own `gcloud firestore import` does **not** expect (that only reads its own managed-export
+   format, which this project doesn't produce — see "Alternative considered" below). Restoring this JSON
+   format into the real production database is **intentionally not a button anywhere in this app** — it
+   needs a dedicated one-off script, run by you, with your own credentials. Ask for this explicitly when
+   it's actually needed; it has not been pre-built, on purpose, so it can't be triggered by accident.
 4. After the import finishes, open the app as admin and spot-check the areas that mattered (recent
    readings, open jobs, operator list) before telling anyone to resume normal use.
 
-## Automatic nightly backup (needs Blaze — not enabled yet)
+## Alternative considered: Firestore's own managed export (needs Blaze — not pursued)
+
+Before building the Google Drive Worker above, this was the other option on the table. It was **not
+chosen** because it requires upgrading off Firebase's free Spark plan, which you asked to avoid — the
+Google Drive Worker above achieves the same goal (automatic, off-device, validated, retained nightly
+backups) entirely on free plans instead. Left here in case the one real gap in the Drive approach
+(no subcollection recursion — see the manual backup's own note above) ever matters enough to revisit:
 
 Firestore's own managed export is the most reliable option: it captures the *entire* database — every
 collection and any subcollection, automatically, with no list to maintain — in one atomic operation,
