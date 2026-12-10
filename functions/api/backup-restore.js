@@ -57,11 +57,19 @@ async function accessToken(sa) {
 }
 
 /* Admin check is always against PRODUCTION's accounts (that's where the real admin list lives), using the
-   production service account's own token — this never touches the restore-target project. */
+   production service account's own token — this never touches the restore-target project. A restore run
+   calls this once per batch (dozens of times for a few thousand records); caching the answer briefly means
+   a warm isolate only actually hits Firestore for it once in a while, instead of on every single batch —
+   both lighter load and less exposure to a lone transient read hiccup. */
+const adminCache = new Map();
 async function isAdminDoc(uid, tok) {
+  const now = Date.now();
+  const cached = adminCache.get(uid);
+  if (cached && now < cached.expiry) return cached.isAdmin;
   const r = await fetch('https://firestore.googleapis.com/v1/projects/' + PROD_PROJECT + '/databases/(default)/documents/admins/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + tok } });
-  if (r.status === 404) return false;
+  if (r.status === 404) { adminCache.set(uid, { isAdmin: false, expiry: now + 120000 }); return false; }
   if (!r.ok) throw new Error('firestore');
+  adminCache.set(uid, { isAdmin: true, expiry: now + 120000 });
   return true;
 }
 

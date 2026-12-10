@@ -74,10 +74,17 @@ async function accessToken(sa) {
   return cachedToken;
 }
 
+/* A backup download calls this once per page (a dozen-plus times across all collections); caching the
+   answer briefly means a warm isolate usually skips the Firestore round-trip entirely after the first. */
+const adminCache = new Map();
 async function isAdminDoc(uid, tok) {
+  const now = Date.now();
+  const cached = adminCache.get(uid);
+  if (cached && now < cached.expiry) return cached.isAdmin;
   const r = await fetch('https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/admins/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + tok } });
-  if (r.status === 404) return false;
+  if (r.status === 404) { adminCache.set(uid, { isAdmin: false, expiry: now + 120000 }); return false; }
   if (!r.ok) throw new Error('firestore');
+  adminCache.set(uid, { isAdmin: true, expiry: now + 120000 });
   return true;
 }
 
