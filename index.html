@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v187';
+const APP_V='plant-v188';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5641,10 +5641,11 @@ function saveRawSetup(){
       (aid==='both'?['pack_mac','pack_spa']:[aid]).forEach(a2=>{const a=cfg.areas.find(x=>x.id===a2);if(!a)return;[id,two[id]].filter(Boolean).forEach(pid=>{const p=a.params.find(q=>q.id===pid);if(p){p.min=mn;p.max=xv;}});});});
   },'the raw materials setup');
 }
-const SET_ICO={plant:'<path d="M2 21h20"/><path d="M4 21V10l6 4v-4l6 4V5h4v16"/>',raw:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',rm:'<path d="M12 22V9"/><path d="M12 9c-2-1-3-3-3-5 2 1 3 3 3 5z"/><path d="M12 14c-2-1-4-1-5-3 2 0 4 1 5 3z"/><path d="M12 14c2-1 4-1 5-3-2 0-4 1-5 3z"/><path d="M12 19c-2-1-4-1-5-3 2 0 4 1 5 3z"/><path d="M12 19c2-1 4-1 5-3-2 0-4 1-5 3z"/>',ck:'<path d="M4 11h16v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-6z"/><path d="M2 11h2M20 11h2"/><path d="M8 7c0-1.5 1-1.5 1-3M12 7c0-1.5 1-1.5 1-3M16 7c0-1.5 1-1.5 1-3"/>',ops:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4.5 1.8 4.5 4.5"/>',acct:'<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 7l3 3M14 9l2 2"/>',press:'<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>',pack:'<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',lab:'<path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/><path d="M7.5 15h9"/>',boiler:'<path d="M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-6 1-9z"/>',ro:'<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',other:'<rect x="4" y="4" width="16" height="16" rx="3"/>',jobcat:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'};
+const SET_ICO={backup:'<path d="M7 18a4 4 0 0 1-1-7.9 5 5 0 0 1 9.6-2A4.5 4.5 0 0 1 17 18H7z"/><path d="M12 11v7M9.5 15.5L12 18l2.5-2.5"/>',plant:'<path d="M2 21h20"/><path d="M4 21V10l6 4v-4l6 4V5h4v16"/>',raw:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',rm:'<path d="M12 22V9"/><path d="M12 9c-2-1-3-3-3-5 2 1 3 3 3 5z"/><path d="M12 14c-2-1-4-1-5-3 2 0 4 1 5 3z"/><path d="M12 14c2-1 4-1 5-3-2 0-4 1-5 3z"/><path d="M12 19c-2-1-4-1-5-3 2 0 4 1 5 3z"/><path d="M12 19c2-1 4-1 5-3-2 0-4 1-5 3z"/>',ck:'<path d="M4 11h16v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-6z"/><path d="M2 11h2M20 11h2"/><path d="M8 7c0-1.5 1-1.5 1-3M12 7c0-1.5 1-1.5 1-3M16 7c0-1.5 1-1.5 1-3"/>',ops:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4.5 1.8 4.5 4.5"/>',acct:'<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 7l3 3M14 9l2 2"/>',press:'<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>',pack:'<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',lab:'<path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/><path d="M7.5 15h9"/>',boiler:'<path d="M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-6 1-9z"/>',ro:'<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',other:'<rect x="4" y="4" width="16" height="16" rx="3"/>',jobcat:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'};
 const setIco=k=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(SET_ICO[k]||SET_ICO.other)+'</svg>';
 const SET_GEN=[['plant','Plant','plant'],['raw','Raw materials','raw'],['ops','Operators and passwords','ops'],['acct','Tablet account passwords','acct']];
 const SET_CATS=[['Press','press',['macaroni','spaghetti']],['Packaging','pack',['pack_mac','pack_spa']],['Laboratory','lab',['lab_mac','lab_spa','rm','ck']],['Boiler & Chiller','boiler',['boiler']],['Reverse Osmosis','ro',['ro']]];
+const SET_SYS=[['backup','Backup and restore','backup']];
 const SET_SUB={rm:'Flour & semolina',ck:'Cooking test',macaroni:'Macaroni',spaghetti:'Spaghetti',pack_mac:'Macaroni',pack_spa:'Spaghetti',lab_mac:'Macaroni',lab_spa:'Spaghetti'};
 function setupMenu(c,sec){
   const have=id=>id==='rm'||id==='ck'||c.areas.some(a=>a.id===id),used={};
@@ -5654,10 +5655,11 @@ function setupMenu(c,sec){
   const cur=cats.find(k=>k.ids.indexOf(sec)>=0);
   const gen=SET_GEN.map(g=>'<button type="button" class="snb'+(g[0]===sec?' on':'')+'" data-s="'+g[0]+'" role="tab" aria-selected="'+(g[0]===sec)+'"><span aria-hidden="true">'+setIco(g[2])+'</span>'+esc(g[1])+'</button>').join('');
   const ct=cats.map(k=>'<button type="button" class="snb'+(k===cur?' on':'')+'" data-s="'+esc(k.ids[0])+'" role="tab" aria-selected="'+(k===cur)+'"><span aria-hidden="true">'+setIco(k.ic)+'</span>'+esc(k.n)+'</button>').join('');
+  const sys=SET_SYS.map(g=>'<button type="button" class="snb'+(g[0]===sec?' on':'')+'" data-s="'+g[0]+'" role="tab" aria-selected="'+(g[0]===sec)+'"><span aria-hidden="true">'+setIco(g[2])+'</span>'+esc(g[1])+'</button>').join('');
   let sub='';
   if(cur&&cur.ids.length>1)sub='<div class="sng sub"><div class="sngl">'+esc(cur.n)+' · choose</div><div class="sns" role="tablist">'+cur.ids.map(id=>{const a=c.areas.find(x=>x.id===id);return '<button type="button" class="'+(id===sec?'on':'')+'" data-s="'+esc(id)+'" role="tab" aria-selected="'+(id===sec)+'">'+esc(SET_SUB[id]||a.name)+'</button>';}).join('')+'</div></div>';
   window.__setupSub=sub?sub.replace('<div class="sng sub"><div class="sngl">','<div class="ssubl">').replace(/<\/div><div class="sns" role="tablist">/,'</div><div class="ssub" role="tablist">').replace(/<\/div><\/div>$/,'</div>'):'';
-  return '<nav class="snav" aria-label="Setup sections"><div class="sng"><div class="sngl">General</div>'+gen+'</div><div class="sng"><div class="sngl">Lines and areas</div>'+ct+'</div></nav>';
+  return '<nav class="snav" aria-label="Setup sections"><div class="sng"><div class="sngl">General</div>'+gen+'</div><div class="sng"><div class="sngl">Lines and areas</div>'+ct+'</div><div class="sng"><div class="sngl">System</div>'+sys+'</div></nav>';
 }
 function setupShell(){
   const c=S.cfg,sec=S.setupSec||'plant',nav=setupMenu(c,sec),sub=window.__setupSub||'';
@@ -5673,6 +5675,7 @@ function setupBody(){
   if(sec==='ck')return menu+ckSetupHTML()+'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save cooking test</button></div>';
   if(sec==='ops')return menu+'<div id="opHost"></div>'+(S.opsView==='hist'?'':'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save operators</button></div>');
   if(sec==='acct')return menu+'<div id="acctHost"></div><div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save account passwords</button></div>';
+  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+clearCardHTML()+backupCardHTML()+driveBackupCardHTML();
   const a=c.areas.find(x=>x.id===sec);
   if(a)return menu+'<section class="card scard" data-area="'+esc(a.id)+'"><header class="shead"><div class="sic" aria-hidden="true">'+setIco((SET_CATS.find(k=>k[2].indexOf(a.id)>=0)||[0,'other'])[1])+'</div><div><h2>'+esc(a.name)+'</h2><p class="muted">Limits that are blank are not checked. “Σ” marks a reading that is a total for the hour (packs, kg) and is added up into daily totals. Type the normal min and max for each reading and the app will flag values outside them.</p></div></header>'+
     '<div class="prow h"><span>Reading</span><span>Group</span><span>Unit</span><span>Min</span><span>Max</span><span>Σ</span></div><div class="plist">'+a.params.filter(p=>!(String(a.id).indexOf('pack_')===0&&WIN_IDS.indexOf(p.id)>=0)).map(paramRow).join('')+'</div>'+
@@ -5693,7 +5696,7 @@ function setupBody(){
    SR('Short gap warning','Highlight a reading when the gap since the last one is less than this. 0 = off.',NI('sGap','min',gp,0,240))+
    SR('Yesterday entries after midnight','After the new day starts, still allow entries for Yesterday (last shift) for this long. 0 = off.',NI('sPkGrace','min',pg,0,180))+
    '<h3 class="sgh">Planned job categories</h3><p class="muted small" style="margin:0 0 8px">Extra categories operators can pick for Planned jobs, for things that are not one of the lines or areas above (e.g. Electrical, Generators, Civil works). Renaming one keeps old jobs linked to it; keep at least one.</p><div class="jclist">'+c.jobCats.map(x=>jcRowHTML(x.name,x.id)).join('')+'</div><div class="row" style="margin-top:8px"><button type="button" class="btn sm jc-add">Add category</button></div>'+
-   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>'+clearCardHTML()+backupCardHTML()+driveBackupCardHTML();
+   '<footer class="sfoot"><button class="btn" id="sReset">Restore starter setup</button><button class="btn pri big" id="sSave">Save plant</button></footer></section>';
 }
 function zoneLimCard(a){
   const zp=a.params.find(p=>p.id==='zone'&&p.options),rp=a.params.find(p=>p.id==='result');if(!zp||!rp)return '';
@@ -5860,7 +5863,7 @@ function bkStaleBannerHTML(){
   const isStale=!last||(Date.now()-last)>staleMs;
   if(!isStale)return '';
   const since=last?('Last successful backup: '+esc(dlbl(d.driveBackupLastSuccessAt))+'.'):'No automatic backup has ever completed successfully yet.';
-  return '<div class="status bad" style="margin-bottom:10px">⚠ Google Drive backup is overdue — no successful backup in the last 26 hours. '+since+(d&&d.driveBackupError?' Last error: '+esc(d.driveBackupError):'')+' Check Setup → Plant → Google Drive automatic backup.</div>';
+  return '<div class="status bad" style="margin-bottom:10px">⚠ Google Drive backup is overdue — no successful backup in the last 26 hours. '+since+(d&&d.driveBackupError?' Last error: '+esc(d.driveBackupError):'')+' Check Setup → Backup and restore.</div>';
 }
 function paintBkStaleBanner(){
   const el=$('#bkStaleBanner');if(!el)return;
