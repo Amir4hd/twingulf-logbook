@@ -45,18 +45,25 @@ backup per calendar day):
    either way.
 3. Uploads the finished file to Google Drive, into a folder named **"Twin Gulf Logbook Backups"**, under
    a **Daily** subfolder (and copies into **Monthly** on the 1st of the month, **Annual** on Jan 1).
-4. **Validates the upload** (checks the uploaded file's size matches exactly) before anything else happens
-   — a bad upload is never allowed to look like a success.
-5. Only after validating, prunes old copies: keeps the most recent **30** in Daily, **12** in Monthly, and
-   every Annual copy forever.
+4. **Validates the upload by content, not just size**: hashes the backup with SHA-256 before uploading,
+   then re-downloads the file Drive now holds and hashes that too, comparing the two digests. A size-only
+   check can match even when the content is subtly corrupted in transit; this confirms Drive is actually
+   holding exactly the bytes that were sent. A bad upload is never allowed to look like a success.
+5. Only after that checksum matches, prunes old copies: keeps the most recent **30** in Daily, **12** in
+   Monthly, and every Annual copy forever.
 6. Writes a status record to Firestore (`config/driveBackupStatus`) — this is what **Setup → Plant →
    "Google Drive automatic backup"** reads to show you whether it's working, the last success time, file
-   name/size, document count, and any error.
+   name/size, SHA-256 checksum, document count, and any error.
 
 **Authentication**: a Google Cloud OAuth app (project `twingulf-logbook-backups`, `drive.file` scope only
 — it can only see files it creates itself, nothing else in your Drive) issued a refresh token that does
 not expire on its own, stored as a Cloudflare secret; the Worker exchanges it for a short-lived access
-token on its own, automatically, every time it runs. Nothing needs manual renewal.
+token on its own, automatically, every time it runs. Nothing needs manual renewal. **If Google ever revokes
+or invalidates that token** (the account's password changed, access manually removed, etc.), the Worker's
+very next run fails with a message starting "Google Drive authentication failed: " followed by Google's
+own reason — this shows up as the error in the admin panel's status card, so a silent, permanent failure
+can't go unnoticed; fixing it means generating a new refresh token and updating the
+`GOOGLE_DRIVE_REFRESH_TOKEN` secret (see `drive-backup-worker/README.md`).
 
 **One-time setup** (already done): Worker created, KV namespace `twingulf-backup-state` bound as
 `BACKUP_KV`, Cron Trigger set, and five secrets set on the Worker: `FIREBASE_SERVICE_ACCOUNT`,
@@ -67,6 +74,10 @@ test call `/run-once` or `/status` on the Worker directly).
 If this Worker is ever accidentally deleted or its secrets cleared, the nightly Drive backup simply stops
 (and the admin panel's status card will show it as failing/stale) — the admin's own in-app "Download
 backup now" button, and everything else about the Logbook, is completely unaffected either way.
+
+**Rebuilding or redeploying this Worker**: its full source, build step, and deployment instructions live
+in `drive-backup-worker/README.md`, alongside the code — written so it can be rebuilt independently of
+this conversation, with nothing beyond the secret *names* (never values) checked into GitHub.
 
 ### One-time setup for "Restore to test project"
 
@@ -90,7 +101,11 @@ Until both secrets are set, "Restore to test project…" fails with a clear mess
 3. Make a throwaway copy of `firebase-config.js` pointed at the test project's own config values (from
    that project's **Project settings → Your apps**), and open the app with that copy — e.g. on your own
    computer, not a factory tablet.
-4. Confirm job counts, recent messages, operator lists, etc. look right.
+4. Confirm job counts, recent messages, operator lists, etc. look right. The restore itself already goes
+   further than a count: every document is read back right after being written and deep-compared against
+   the backup file — same values **and** the same Firestore field types (catching, say, a number that
+   came back as a text string) — and the result message says how many matched exactly versus how many
+   didn't, not just how many "restored" without error.
 5. Do this roughly monthly, so you know the backups are good *before* a day you actually need one.
 6. When you're done checking, clear the test project back out so it's empty for next time: Firebase
    Console → that test project → Firestore Database → open each collection → **⋮ → Delete collection**

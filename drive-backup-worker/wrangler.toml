@@ -1,0 +1,26 @@
+name = "twingulf-logbook-drive-backup"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Ticks every 5 minutes during a backup window — 22:00 UTC through 02:55 UTC, i.e. roughly
+# 1:00 AM - 6:00 AM Djibouti time (UTC+3). A job only STARTS in that window, but once started
+# it keeps being continued by every tick regardless of hour until it finishes, so a slow night
+# (bigger database) never gets cut off. Outside the window ticks do nothing and cost nothing.
+[triggers]
+crons = ["*/5 22,23,0,1,2 * * *"]
+
+# The KV namespace actually in use (Workers & Pages -> KV -> twingulf-backup-state). A namespace ID
+# is an identifier, not a secret -- safe to commit. If this Worker is ever rebuilt from scratch instead
+# of redeployed, create a new namespace (`wrangler kv namespace create BACKUP_KV`) and replace this id.
+[[kv_namespaces]]
+binding = "BACKUP_KV"
+id = "f2699eba9a124f7db9396497e5f5dfaf"
+
+# Secrets needed -- see README.md in this folder for what each one is and how to set it
+# (`wrangler secret put NAME`, or dashboard: this Worker -> Settings -> Variables and Secrets).
+# Never put secret VALUES in this file or anywhere else in the repo.
+#   FIREBASE_SERVICE_ACCOUNT
+#   GOOGLE_DRIVE_CLIENT_ID
+#   GOOGLE_DRIVE_CLIENT_SECRET
+#   GOOGLE_DRIVE_REFRESH_TOKEN
+#   BACKUP_AUTOMATION_TOKEN

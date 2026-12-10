@@ -11,7 +11,13 @@
         RESTORE_FIREBASE_PROJECT_ID = the test project's ID (shown in its Project settings)
         RESTORE_FIREBASE_SERVICE_ACCOUNT = the downloaded .json key's full contents
    4. Retry the latest Cloudflare deployment so the new secrets take effect.
-   Until both of those are set, "Restore…" in Setup fails with a clear message and changes nothing. */
+   Until both of those are set, "Restore…" in Setup fails with a clear message and changes nothing.
+
+   VERIFICATION: every document written here is immediately read back from the test project and
+   deep-compared against what was sent -- same values AND same Firestore field types (a number that
+   round-tripped as a string, say, would be caught). A document count matching the backup file is not
+   enough on its own to call a restore good; this is what actually confirms it. See fieldsEqual()/
+   putDoc() below, and the response's "verified"/"mismatched" fields. */
 const PROD_PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 const PROD_PREFIX = 'projects/' + PROD_PROJECT + '/databases/(default)/documents/';
@@ -80,14 +86,44 @@ async function whoAmI(idToken) {
   return j.users[0].localId;
 }
 
+/* Deep, order-independent comparison of two Firestore typed-field trees (the {stringValue:...},
+   {integerValue:...}, {mapValue:{fields:{...}}}, {arrayValue:{values:[...]}} shape Firestore's REST
+   API uses everywhere). Comparing this structure directly -- not just the plain values -- is what
+   catches a *type* mismatch (e.g. a number that round-tripped as a string), not only a value mismatch. */
+function fieldsEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const aKeys = Object.keys(a), bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!(k in b)) return false;
+    if (!fieldsEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+
 /* Rewrites a backed-up document's resource path off the production project and onto the restore-target
-   project, then overwrites (or recreates) it there. Refuses anything that isn't a production-shaped path. */
+   project, then overwrites (or recreates) it there. Refuses anything that isn't a production-shaped path.
+   Afterward, re-reads the document back from the restore-target project and deep-compares it against
+   what was sent -- this is what actually confirms the restore is good, not just that the write call
+   returned 200. A document whose stored content comes back different (wrong value, or the same value
+   stored under a different Firestore type) is reported as a mismatch rather than silently counted as
+   restored. */
 async function putDoc(tok, doc, targetProject) {
   if (!doc || typeof doc.name !== 'string' || doc.name.indexOf(PROD_PREFIX) !== 0) throw new Error('bad doc');
   const rest = doc.name.slice(PROD_PREFIX.length);
   const url = 'https://firestore.googleapis.com/v1/projects/' + targetProject + '/databases/(default)/documents/' + rest;
-  const r = await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: doc.fields || {} }) });
+  const sentFields = doc.fields || {};
+  const r = await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: sentFields }) });
   if (!r.ok) throw new Error(rest);
+  try {
+    const vr = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
+    const vj = await vr.json();
+    if (vr.ok && fieldsEqual(sentFields, vj.fields || {})) return { path: rest, verified: true };
+    return { path: rest, verified: false };
+  } catch (e) {
+    return { path: rest, verified: false };
+  }
 }
 
 export async function onRequestPost({ request, env }) {
@@ -110,14 +146,18 @@ export async function onRequestPost({ request, env }) {
   try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
   const collections = (body && typeof body.collections === 'object' && body.collections) || {};
   const only = Array.isArray(body.only) ? body.only : null;
-  let restored = 0; const failed = [];
+  let restored = 0, verified = 0; const failed = [], mismatched = [];
   for (const [cid, docs] of Object.entries(collections)) {
     if (only && only.indexOf(cid) < 0) continue;
     if (!Array.isArray(docs)) continue;
     for (const doc of docs) {
-      try { await putDoc(restoreTok, doc, targetProject); restored++; } catch (e) { failed.push(String((e && e.message) || e)); }
+      try {
+        const r = await putDoc(restoreTok, doc, targetProject);
+        restored++;
+        if (r.verified) verified++; else mismatched.push(r.path);
+      } catch (e) { failed.push(String((e && e.message) || e)); }
     }
   }
-  return json(200, { restoredTo: targetProject, restored, failed });
+  return json(200, { restoredTo: targetProject, restored, verified, mismatched, failed });
 }
 export async function onRequest() { return json(405, { error: 'Use POST.' }); }

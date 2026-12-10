@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v185';
+const APP_V='plant-v186';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5757,7 +5757,7 @@ async function restoreBackupFlow(){
      for its own auth checks, and Cloudflare Workers caps how many of those one invocation may make.
      A batch of 30 stays safely under that ceiling regardless of which Cloudflare plan this is on. */
   const BATCH=30;
-  let restored=0,failed=0,restoredTo='';
+  let restored=0,verified=0,failed=0,restoredTo='';const mismatched=[];
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   for(let i=0;i<flat.length;i+=BATCH){
     const slice=flat.slice(i,i+BATCH),payload={collections:{}};
@@ -5777,11 +5777,16 @@ async function restoreBackupFlow(){
       if(msg)msg.textContent='Stopped after '+restored+' of '+flat.length+' records: '+String(lastErr&&lastErr.message||lastErr)+'. This can be a brief server hiccup — pressing "Restore to test project…" again is safe and will simply re-write records that already succeeded.';
       toast('Restore stopped partway through.',true);return;
     }
-    restored+=r.restored||0;failed+=(r.failed&&r.failed.length)||0;restoredTo=r.restoredTo||restoredTo;
+    restored+=r.restored||0;verified+=r.verified||0;failed+=(r.failed&&r.failed.length)||0;(r.mismatched||[]).forEach(p=>mismatched.push(p));restoredTo=r.restoredTo||restoredTo;
     await sleep(350); /* a small pause between batches so this doesn't look like a burst attack to the edge */
   }
-  if(msg)msg.textContent='Restored '+restored+' record'+(restored===1?'':'s')+' into '+esc(restoredTo||'the test project')+'.'+(failed?' '+failed+' failed.':'');
-  toast(failed?'Restored with some failures — see the message above.':'Restored to the test project.');
+  /* "Restored" only means the write call returned ok -- "verified" means each one was read back
+     afterward and its content AND Firestore field types matched exactly what was sent. A mismatch
+     here means the write succeeded but something about the stored copy doesn't match, which a simple
+     record count could never catch. */
+  const allVerified=verified===restored&&!mismatched.length;
+  if(msg)msg.textContent='Restored '+restored+' record'+(restored===1?'':'s')+' into '+esc(restoredTo||'the test project')+'. '+(allVerified?'All '+verified+' verified byte-for-byte (content and data types both match).':verified+' of '+restored+' verified; '+mismatched.length+' did not match after being read back: '+mismatched.slice(0,5).map(esc).join(', ')+(mismatched.length>5?', …':'')+'.')+(failed?' '+failed+' failed outright.':'');
+  toast((failed||!allVerified)?'Restored with some issues — see the message above.':'Restored and verified in the test project.');
 }
 function ensureDriveBackupSub(){
   const want=!!(S.db&&adminEff()&&S.view==='admin'&&S.tab==='setup'&&(S.setupSec||'plant')==='plant');
@@ -5812,6 +5817,7 @@ function paintDriveBackup(){
   if(d.driveBackupLastSuccessAt)rows.push('Last successful backup: '+esc(dlbl(d.driveBackupLastSuccessAt))+(d.driveBackupDateLabel?' (for '+esc(d.driveBackupDateLabel)+')':''));
   if(d.driveBackupFileName)rows.push('File: '+esc(d.driveBackupFileName));
   if(typeof d.driveBackupSizeBytes==='number')rows.push('Size: '+esc(fmtBytes(d.driveBackupSizeBytes)));
+  if(d.driveBackupSha256)rows.push('Checksum (SHA-256): <span class="muted" style="font-family:monospace">'+esc(d.driveBackupSha256.slice(0,16))+'…</span>');
   if(typeof d.driveBackupTotalDocuments==='number')rows.push('Records backed up: '+d.driveBackupTotalDocuments);
   if(d.driveBackupError)rows.push('<span style="color:var(--bad)">Last error: '+esc(d.driveBackupError)+(d.driveBackupLastAttemptAt?' ('+esc(dlbl(d.driveBackupLastAttemptAt))+')':'')+'</span>');
   el.innerHTML=rows.join('<br>');
