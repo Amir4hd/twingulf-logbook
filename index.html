@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v192';
+const APP_V='plant-v193';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -962,17 +962,15 @@ function renderTop(){
   const where=S.view==='area'?(area(S.areaId)||{}).name:(S.view==='admin'?'Control room':(S.view==='mplace'?'Maintenance':(S.view==='lab'?'Lab Moisture':S.view==='rm'?'Flour & semolina tests':S.view==='ck'?'Cooking test':S.view==='raw'?'Raw materials':S.view==='packm'?'Packaging':S.view==='summary'?'Summary':(S.view==='ops'?'Operators':''))));
   const t=new Date();
   const sub=[S.dev?placeName(S.dev.place):'',where].filter(Boolean).join(' · ');
-  $('#top').innerHTML='<header class="bar'+(S.view==='packm'&&pkTop()?' pkb':'')+'"><div class="tl"><span class="brand">'+esc(S.cfg.plantName||'Plant Logbook')+'</span>'+(sub?'<span class="sub">'+esc(sub)+' <span class="ver">· '+esc(APP_V)+'</span></span>':'<span class="sub"><span class="ver">'+esc(APP_V)+'</span></span>')+'</div><span class="sp"></span>'+
+  $('#top').innerHTML='<header class="bar'+(S.view==='packm'&&pkTop()?' pkb':'')+'"><div class="tl"><span class="brand">'+esc(S.cfg.plantName||'Plant Logbook')+'</span>'+(sub?'<span class="sub">'+esc(sub)+' <span class="ver">· '+esc(APP_V)+'</span>'+verBkStatHTML()+'</span>':'<span class="sub"><span class="ver">'+esc(APP_V)+'</span>'+verBkStatHTML()+'</span>')+'</div><span class="sp"></span>'+
    '<div class="stk2 ctr"><span class="clock" id="clock"><span>'+pad(t.getHours())+':'+pad(t.getMinutes())+'</span></span></div>'+(S.view==='packm'&&pkTop()?'<div class="pkTopDay" id="pkTopDay"></div>':'')+'<span class="sp"></span>'+
    '<div class="stk2"><span class="sync" title="Connection"><span class="dot'+(S.db?(S.online?'':' off'):' conn')+'"></span>'+'<span class="txt">'+(S.db?(S.online?'Online':'Offline'):'Connecting…')+'</span></span>'+
    '<span class="batt" id="batt" hidden></span></div>'+
-   (adminEff()?'<button class="bbtn" id="bkBellBtn" type="button" title="Backup notifications" aria-label="Backup notifications">&#128276; <span class="chip bad" id="bkBellBadge" hidden></span></button>':'')+
    (adminEff()?'<button class="bbtn" id="setupBtn" type="button" title="Setup" aria-label="Setup">&#9881; Setup</button>':'')+
    (S.dev?'<button class="bbtn" id="goHome">'+(adminEff()?'Menu':'Switch area')+'</button>':'')+'<button class="bbtn" id="menuBtn" data-nolang type="button" aria-label="Settings menu" aria-haspopup="true" aria-expanded="false" title="Settings">&#9776;</button></header>';
   const gh=$('#goHome');if(gh)gh.onclick=()=>go('home');
   const stb=$('#setupBtn');if(stb)stb.onclick=()=>go('admin',null,'setup');
-  const bb=$('#bkBellBtn');if(bb)bb.onclick=()=>bkNotifOpen();
-  paintBkBell();
+  paintVerBkStat();
   const mb=$('#menuBtn');if(mb)mb.onclick=ev=>{ev.stopPropagation();toggleTopMenu();};
   closeTopMenu();paintBatt();setBH();if(S.view==='packm'&&pkTop())paintPkTop();
 }
@@ -1323,7 +1321,7 @@ async function peerStatus(){
 }
 setInterval(()=>{
   try{checkArrivals();}catch(e){}
-  try{if(S.view==='admin'&&S.tab==='overview')paintBkStaleBanner();}catch(e){}
+  try{if(S.view==='admin'&&S.tab==='overview')paintBkStaleBanner();if(S.view==='admin')paintVerBkStat();}catch(e){}
   try{msgAlertCheck();paintMmBlock();paintPinMsg();if(S.view==='admin'&&S.tab==='notices'&&!$('#msgDlg'))paintTab();}catch(e){}
   if(!S.pre&&S.dev&&S.acct&&NEED_APPROVAL(S.dev.place)&&!approvalOk()&&!S.dirty){S.dev=null;S.gate='approve';unsub('notices');S.view='home';renderTop();renderHome();return;}
   const t=new Date(),c=$('#clock');if(c)c.innerHTML='<span>'+pad(t.getHours())+':'+pad(t.getMinutes())+'</span>';
@@ -1373,7 +1371,7 @@ function go(view,areaId,tab){
   if(view==='mplace'&&S.tab!=='maint'&&S.tab!=='issues'&&S.tab!=='done'&&S.tab!=='parts'&&S.tab!=='jobs'&&S.tab!=='orders')S.tab='issues';
   if(view==='mplace'&&S.tab==='parts'&&!S.partsOnly)S.tab='issues';
   if(view==='mplace'&&S.partsOnly&&S.tab!=='orders')S.tab='parts';
-  unsub('day');unsub('regr');unsub('sumLogs');unsub('sumHist');unsub('areaIss');unsub('logs');unsub('issues');unsub('tasks');unsub('hist');unsub('devs');unsub('parts');unsub('moves');unsub('labA');unsub('labB');unsub('rawM');unsub('rawS');unsub('rawG');unsub('pkO');unsub('pkM');unsub('pkYM');unsub('pkYS');unsub('pkS');if(view!=='admin'){unsub('driveBk');unsub('bkNotif');}if(view!=='sanc'){unsub('hrE');unsub('hrC');unsub('hrS');}if(view!=='home')unsub('hrB');if(view!=='rm')S.rm=null;if(view!=='raw')S.raw=null;if(view!=='packm')S.pk=null;S.opsDraft=null;S.acctDraft=null;
+  unsub('day');unsub('regr');unsub('sumLogs');unsub('sumHist');unsub('areaIss');unsub('logs');unsub('issues');unsub('tasks');unsub('hist');unsub('devs');unsub('parts');unsub('moves');unsub('labA');unsub('labB');unsub('rawM');unsub('rawS');unsub('rawG');unsub('pkO');unsub('pkM');unsub('pkYM');unsub('pkYS');unsub('pkS');if(view!=='admin')unsub('driveBk');if(view!=='sanc'){unsub('hrE');unsub('hrC');unsub('hrS');}if(view!=='home')unsub('hrB');if(view!=='rm')S.rm=null;if(view!=='raw')S.raw=null;if(view!=='packm')S.pk=null;S.opsDraft=null;S.acctDraft=null;
   S.view=view;ensureNoticeSub();S.areaId=areaId||null;
   if(tab)S.tab=tab;
   if(view==='area'){S.date=S.today;S.hour=effH();S.lastHour=effH();S.day=null;S.dirty=false;S.editKey=null;S.unlock=null;S.entryOpen=false;lsSet('plant.view','area:'+areaId);}
@@ -4137,7 +4135,7 @@ function buildTab(){
 }
 function paintTab(){
   if((S.view!=='admin'&&S.view!=='mplace')||!$('#tab'))return;
-  ensureDriveBackupSub();ensureBackupNotifSub();
+  ensureDriveBackupSub();
   if(S.tab==='overview')paintOverview();
   if(S.tab==='trends')paintTrend();
   if(S.tab==='maint')paintMaint();
@@ -5801,73 +5799,36 @@ function ensureDriveBackupSub(){
   if(!want){unsub('driveBk');return;}
   if(S.subs.driveBk)return;
   resub('driveBk',()=>S.db.doc('config/driveBackupStatus').onSnapshot(sn=>{
-    S.driveBk=sn.exists?sn.data():null;S.driveBkErr=null;paintDriveBackup();paintBkStaleBanner();
-  },e=>{S.driveBk=null;S.driveBkErr=dbErr(e);paintDriveBackup();paintBkStaleBanner();}));
+    S.driveBk=sn.exists?sn.data():null;S.driveBkErr=null;paintDriveBackup();paintBkStaleBanner();paintVerBkStat();
+  },e=>{S.driveBk=null;S.driveBkErr=dbErr(e);paintDriveBackup();paintBkStaleBanner();paintVerBkStat();}));
 }
-/* ---- backup notifications (admin only): one Firestore doc per distinct nightly-backup outcome,
-   written by the Drive backup Worker itself (see drive-backup-worker/src/index.js notifyOutcome()).
-   Reuses the same badge/unread pattern as the maintenance "open requests" badge (paintBadge above)
-   and the same card/list visual language as the Messages tab. */
-function ensureBackupNotifSub(){
-  const want=!!(S.db&&adminEff()&&S.view==='admin');
-  if(!want){unsub('bkNotif');return;}
-  if(S.subs.bkNotif)return;
-  resub('bkNotif',()=>S.db.collection('backupNotifications').orderBy('createdAt','desc').limit(50).onSnapshot(snap=>{
-    S.bkNotifs=snap.docs.map(d=>Object.assign({id:d.id},d.data()));paintBkBell();if($('#bkNotifBody'))paintBkNotifList();
-  },e=>{S.bkNotifs=[];paintBkBell();}));
+/* ---- 26-hour stale-backup warning on the main dashboard (Overview), plus a tiny always-on status word
+   next to the version number in the header. Both are driven entirely by live data (and re-checked every
+   few seconds, see the ticker below), so they only change once a fresh success is recorded or enough
+   time passes — no bell, no click needed. */
+function bkIsStale(){
+  const d=S.driveBk,last=d&&d.driveBackupLastSuccessAt?new Date(d.driveBackupLastSuccessAt).getTime():null;
+  return !last||(Date.now()-last)>26*3600*1000;
 }
-function bkUnreadN(){return (S.bkNotifs||[]).filter(n=>!n.read).length;}
-function paintBkBell(){
-  const n=bkUnreadN(),b=$('#bkBellBadge');if(b){b.hidden=!n;b.textContent=n;}
-  const btn=$('#bkBellBtn');if(btn)btn.hidden=!adminEff();
-}
-const BK_TYPE_LABEL={success:'✓ Backup succeeded',failure:'✗ Backup failed',recovery:'✓ Backup recovered'};
-function bkNotifRowHTML(n){
-  const t=BK_TYPE_LABEL[n.type]||n.type,cls=n.type==='failure'?'bad':'ok';
-  const parts=[];
-  if(n.fileName)parts.push('File: '+esc(n.fileName));
-  if(typeof n.sizeBytes==='number')parts.push('Size: '+esc(fmtBytes(n.sizeBytes)));
-  if(typeof n.totalDocuments==='number')parts.push('Records: '+n.totalDocuments);
-  if(n.error)parts.push('<span style="color:var(--bad)">'+esc(n.error)+'</span>');
-  return '<div class="ntsent'+(n.type==='failure'?'':' done')+(n.read?'':' unread')+'" style="margin:8px 0 0"><div><b class="chip '+cls+'">'+esc(t)+'</b> <span class="muted small">'+esc(dlbl(n.createdAt))+'</span>'+(n.dateLabel?' <span class="muted small">(for '+esc(n.dateLabel)+')</span>':'')+(!n.read?' <span class="muted small">· new</span>':'')+'</div>'+(parts.length?'<div class="small" style="margin-top:4px">'+parts.join(' · ')+'</div>':'')+'</div>';
-}
-function paintBkNotifList(){
-  const el=$('#bkNotifBody');if(!el)return;
-  const list=S.bkNotifs||[];
-  el.innerHTML=list.length?list.map(bkNotifRowHTML).join(''):'<div class="empty">No backup notifications yet.</div>';
-}
-async function bkNotifOpen(){
-  const old=$('#dlg');if(old)old.remove();
-  const w=document.createElement('div');w.id='dlg';w.className='ovl';
-  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:560px"><h2>Backup notifications</h2><div id="bkNotifBody" class="muted small">Loading…</div><div class="row" style="margin-top:10px;justify-content:flex-end"><button type="button" class="btn big" id="bkNotifClose">Close</button></div></div>';
-  document.body.appendChild(w);
-  w.onclick=e=>{if(e.target===w)w.remove();};
-  $('#bkNotifClose').onclick=()=>w.remove();
-  paintBkNotifList();
-  // Opening the list is what marks everything in it read — matches a typical notification-center.
-  const unread=(S.bkNotifs||[]).filter(n=>!n.read);
-  if(unread.length&&S.db){
-    try{
-      const batch=S.db.batch();
-      unread.forEach(n=>batch.update('backupNotifications/'+n.id,{read:true,readAt:new Date().toISOString()}));
-      await batch.commit();
-    }catch(e){toast('Could not mark notifications read: '+dbErr(e),true);}
-  }
-}
-/* ---- 26-hour stale-backup warning on the main dashboard (Overview). Non-dismissable by design —
-   it is driven entirely by live data, so it only goes away once a fresh success is recorded. */
 function bkStaleBannerHTML(){
   if(!adminEff())return '';
-  const d=S.driveBk,last=d&&d.driveBackupLastSuccessAt?new Date(d.driveBackupLastSuccessAt).getTime():null;
-  const staleMs=26*3600*1000;
-  const isStale=!last||(Date.now()-last)>staleMs;
-  if(!isStale)return '';
+  const d=S.driveBk;
+  if(!bkIsStale())return '';
+  const last=d&&d.driveBackupLastSuccessAt?new Date(d.driveBackupLastSuccessAt).getTime():null;
   const since=last?('Last successful backup: '+esc(dlbl(d.driveBackupLastSuccessAt))+'.'):'No automatic backup has ever completed successfully yet.';
   return '<div class="status bad" style="margin-bottom:10px">⚠ Google Drive backup is overdue — no successful backup in the last 26 hours. '+since+(d&&d.driveBackupError?' Last error: '+esc(d.driveBackupError):'')+' Check Setup → Backup and restore.</div>';
 }
 function paintBkStaleBanner(){
   const el=$('#bkStaleBanner');if(!el)return;
   el.innerHTML=bkStaleBannerHTML();
+}
+function verBkStatHTML(){
+  if(!adminEff())return '';
+  return ' <span class="muted" id="verBkStat" style="font-size:9px;opacity:.8">'+(bkIsStale()?'Not backed up':'Backed up')+'</span>';
+}
+function paintVerBkStat(){
+  const el=$('#verBkStat');if(!el)return;
+  el.textContent=bkIsStale()?'Not backed up':'Backed up';
 }
 function fmtBytes(n){
   if(typeof n!=='number'||isNaN(n))return '';
