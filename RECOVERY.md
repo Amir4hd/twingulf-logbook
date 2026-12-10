@@ -79,6 +79,12 @@ backup now" button, and everything else about the Logbook, is completely unaffec
 in `drive-backup-worker/README.md`, alongside the code — written so it can be rebuilt independently of
 this conversation, with nothing beyond the secret *names* (never values) checked into GitHub.
 
+**30-day health monitoring (started 2026-12-10, ends 2027-01-09)**: a daily check-in reads this Worker's
+`/status` endpoint and only messages the admin if something looks wrong (an error state, or the last
+successful backup being more than 2 days stale) — a healthy day produces no message at all. It turns
+itself off automatically at the end of the 30 days; ask for a new one anytime after that if ongoing
+monitoring is still wanted.
+
 ### One-time setup for "Restore to test project"
 
 1. Go to https://console.firebase.google.com → **Create a project**. Any name (e.g.
