@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v190';
+const APP_V='plant-v191';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5851,7 +5851,7 @@ async function bkNotifOpen(){
       const batch=S.db.batch();
       unread.forEach(n=>batch.update(S.db.doc('backupNotifications/'+n.id),{read:true,readAt:new Date().toISOString()}));
       await batch.commit();
-    }catch(e){/* best-effort: badge will just stay until the next successful mark-read */}
+    }catch(e){toast('Could not mark notifications read: '+dbErr(e),true);}
   }
 }
 /* ---- 26-hour stale-backup warning on the main dashboard (Overview). Non-dismissable by design —
