@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v189';
+const APP_V='plant-v190';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -967,8 +967,8 @@ function renderTop(){
    '<div class="stk2"><span class="sync" title="Connection"><span class="dot'+(S.db?(S.online?'':' off'):' conn')+'"></span>'+'<span class="txt">'+(S.db?(S.online?'Online':'Offline'):'Connecting…')+'</span></span>'+
    '<span class="batt" id="batt" hidden></span></div>'+
    (adminEff()?'<button class="bbtn" id="bkBellBtn" type="button" title="Backup notifications" aria-label="Backup notifications">&#128276; <span class="chip bad" id="bkBellBadge" hidden></span></button>':'')+
-   (adminEff()&&!(S.view==='admin'&&S.tab==='setup')?'<button class="bbtn" id="setupBtn" type="button" title="Setup" aria-label="Setup">&#9881; Setup</button>':'')+
-   (S.dev&&S.view!=='home'&&(S.view!=='mplace'||adminEff()||S.dev.place==='all'||S.dev.place==='maint')?'<button class="bbtn" id="goHome">'+(adminEff()?'Menu':'Switch area')+'</button>':'')+'<button class="bbtn" id="menuBtn" data-nolang type="button" aria-label="Settings menu" aria-haspopup="true" aria-expanded="false" title="Settings">&#9776;</button></header>';
+   (adminEff()?'<button class="bbtn" id="setupBtn" type="button" title="Setup" aria-label="Setup">&#9881; Setup</button>':'')+
+   (S.dev?'<button class="bbtn" id="goHome">'+(adminEff()?'Menu':'Switch area')+'</button>':'')+'<button class="bbtn" id="menuBtn" data-nolang type="button" aria-label="Settings menu" aria-haspopup="true" aria-expanded="false" title="Settings">&#9776;</button></header>';
   const gh=$('#goHome');if(gh)gh.onclick=()=>go('home');
   const stb=$('#setupBtn');if(stb)stb.onclick=()=>go('admin',null,'setup');
   const bb=$('#bkBellBtn');if(bb)bb.onclick=()=>bkNotifOpen();

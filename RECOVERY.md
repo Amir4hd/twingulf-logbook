@@ -128,12 +128,13 @@ described above (which stays temporary and self-disables on 2027-01-09; these no
 - **Where to see them**: a bell button (🔔) now appears in the header for the admin device, next to
   Setup, with a red count badge for unread notifications. Click it to see the list (date/time, file size,
   record count, checksum-bearing success, or the error) and it marks everything currently shown as read.
-- **What triggers one**: every distinct backup outcome gets its own notification — a success, a failure
-  (with Google's own error text when it's an auth problem), or a recovery (a success right after a
-  failure). An unchanged, still-failing outcome retried on a later tick does **not** create a second
-  notification — only a genuinely new date, a new/changed error, or a recovery does. This is computed from
-  a `driveBackupLastNotifDedupe` field the Worker also writes onto the existing `config/driveBackupStatus`
-  doc, so there's no separate dedupe store to manage.
+- **What triggers one**: a failure (with Google's own error text when it's an auth problem) or a
+  recovery (a success right after a failure). A routine successful run on a healthy night does **not**
+  create a notification — the bell stays quiet when nothing's wrong; the status card and the 26-hour
+  banner below are what show things are current. An unchanged, still-failing outcome retried on a later
+  tick also does **not** create a second notification — only a genuinely new error or a recovery does.
+  This is computed from a `driveBackupLastNotifDedupe` field the Worker also writes onto the existing
+  `config/driveBackupStatus` doc, so there's no separate dedupe store to manage.
 - **26-hour stale warning**: the main dashboard (Control room → Overview) shows a persistent red warning
   banner — the same visual style as the existing "die not cleaned" warning — whenever
   `driveBackupLastSuccessAt` is missing or more than 26 hours old. It isn't dismissable; it only goes away

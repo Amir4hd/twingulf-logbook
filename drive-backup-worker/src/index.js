@@ -46,13 +46,15 @@
    upload itself that a size-only check would miss (a corrupted file can easily have the same byte
    count as the original). Only once that checksum matches does cleanup of older backups proceed.
 
-   NOTIFICATIONS: every run's outcome is also written as one admin-only doc in the Firestore
-   `backupNotifications` collection (type success/failure/recovery, with date, file size, document
-   count, checksum, or the error), which the admin panel shows as an unread-counted list — see
-   notifyOutcome() below. A run is only skipped from notifying when it's an exact repeat of the
-   previous run's outcome (same date, same error text), so an hourly retry of one ongoing failure
-   doesn't flood the admin with duplicates, while a genuinely new failure, a recovery, or the next
-   day's success each still get their own notification. */
+   NOTIFICATIONS: a failure or a recovery is written as one admin-only doc in the Firestore
+   `backupNotifications` collection (type failure/recovery, with date, file size, document count,
+   checksum, or the error), which the admin panel shows as an unread-counted list — see
+   notifyOutcome() below. A routine successful run (nothing was previously failing) does NOT create a
+   notification, to keep the bell quiet on healthy nights — the admin panel's status card and 26-hour
+   stale-backup banner still show current status at a glance. A run is only skipped from notifying
+   when it's an exact repeat of the previous run's outcome (same date, same error text), so an hourly
+   retry of one ongoing failure doesn't flood the admin with duplicates, while a genuinely new failure
+   or a recovery still gets its own notification. */
 
 const FIRESTORE_PROJECT = 'twingulf-logbook-a06fa';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -198,14 +200,22 @@ async function addNotification(tok, fields) {
 
 /* Writes a notification for this run's outcome, unless it is an exact repeat of the last one recorded
    (same dedupeKey) — then only the status doc's timestamps move, not a new notification. Returns the
-   dedupeKey so the caller can fold it into the same writeStatus() call. */
+   dedupeKey so the caller can fold it into the same writeStatus() call.
+
+   Routine successes (a normal night, nothing was previously failing) do NOT get a notification — only
+   a failure or a recovery does. This keeps the admin's bell quiet on healthy nights; the dashboard's
+   26-hour banner and the status card are still there to show a backup is current. The dedupeKey is
+   still computed and returned on a routine success so a later genuine change (failure, or the next
+   day's success right after a failure) is still correctly detected as new. */
 async function notifyOutcome(fsTok, { ok, dateLabel, error, fileName, sizeBytes, sha256, totalDocuments }) {
   const dedupeKey = dateLabel + '|' + (ok ? 'ok' : 'err:' + error);
   const prev = await readStatusDoc(fsTok);
   if (prev && prev.driveBackupLastNotifDedupe === dedupeKey) return dedupeKey; // identical to the last notification — skip
   const wasFailing = !!prev && prev.driveBackupOk === false;
+  const type = ok ? (wasFailing ? 'recovery' : 'success') : 'failure';
+  if (type === 'success') return dedupeKey; // routine, healthy night — no notification
   await addNotification(fsTok, {
-    type: ok ? (wasFailing ? 'recovery' : 'success') : 'failure',
+    type,
     createdAt: new Date().toISOString(),
     dateLabel,
     fileName: fileName || null,
