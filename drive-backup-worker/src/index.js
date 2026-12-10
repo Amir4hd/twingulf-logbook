@@ -44,7 +44,15 @@
    Worker hashes the assembled backup text with SHA-256. After uploading, it re-downloads the file
    Drive now holds and hashes THAT, comparing the two digests — this catches any corruption in the
    upload itself that a size-only check would miss (a corrupted file can easily have the same byte
-   count as the original). Only once that checksum matches does cleanup of older backups proceed. */
+   count as the original). Only once that checksum matches does cleanup of older backups proceed.
+
+   NOTIFICATIONS: every run's outcome is also written as one admin-only doc in the Firestore
+   `backupNotifications` collection (type success/failure/recovery, with date, file size, document
+   count, checksum, or the error), which the admin panel shows as an unread-counted list — see
+   notifyOutcome() below. A run is only skipped from notifying when it's an exact repeat of the
+   previous run's outcome (same date, same error text), so an hourly retry of one ongoing failure
+   doesn't flood the admin with duplicates, while a genuinely new failure, a recovery, or the next
+   day's success each still get their own notification. */
 
 const FIRESTORE_PROJECT = 'twingulf-logbook-a06fa';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -143,6 +151,71 @@ async function writeStatus(tok, fields) {
     const url = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT + '/databases/(default)/documents/config/driveBackupStatus?' + mask;
     await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch (e) { /* status reporting is best-effort */ }
+}
+
+/* Turns one Firestore REST document's typed `fields` back into a plain object — just enough to read
+   back the few flat scalar fields this Worker itself ever writes (see fsVal above). */
+function unwrapFields(fields) {
+  const out = {};
+  for (const k in fields || {}) {
+    const v = fields[k];
+    if (v && 'stringValue' in v) out[k] = v.stringValue;
+    else if (v && 'integerValue' in v) out[k] = Number(v.integerValue);
+    else if (v && 'doubleValue' in v) out[k] = v.doubleValue;
+    else if (v && 'booleanValue' in v) out[k] = v.booleanValue;
+    else out[k] = null;
+  }
+  return out;
+}
+
+/* Reads the status doc as it stood BEFORE this run's writeStatus() call, so a notification can tell
+   whether this run is a fresh problem, a repeat of the same one, or a recovery from a prior failure.
+   Best-effort: if this fails for any reason, callers treat it as "no prior status known". */
+async function readStatusDoc(tok) {
+  try {
+    const url = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT + '/databases/(default)/documents/config/driveBackupStatus';
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return unwrapFields(j.fields);
+  } catch (e) {
+    return null;
+  }
+}
+
+/* Admin-only notification feed (Setup → Plant reads this collection). One doc per DISTINCT backup
+   outcome — see the dedupeKey callers compute, which is what keeps a multi-day failure (retried
+   hourly) from flooding the admin with repeats of the same notification, while still raising a fresh
+   one the moment the outcome actually changes (a new error, or recovery, or the next day's success). */
+async function addNotification(tok, fields) {
+  try {
+    const body = { fields: {} };
+    for (const k in fields) body.fields[k] = fsVal(fields[k]);
+    const url = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT + '/databases/(default)/documents/backupNotifications';
+    await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e) { /* notifications are best-effort, like status reporting above */ }
+}
+
+/* Writes a notification for this run's outcome, unless it is an exact repeat of the last one recorded
+   (same dedupeKey) — then only the status doc's timestamps move, not a new notification. Returns the
+   dedupeKey so the caller can fold it into the same writeStatus() call. */
+async function notifyOutcome(fsTok, { ok, dateLabel, error, fileName, sizeBytes, sha256, totalDocuments }) {
+  const dedupeKey = dateLabel + '|' + (ok ? 'ok' : 'err:' + error);
+  const prev = await readStatusDoc(fsTok);
+  if (prev && prev.driveBackupLastNotifDedupe === dedupeKey) return dedupeKey; // identical to the last notification — skip
+  const wasFailing = !!prev && prev.driveBackupOk === false;
+  await addNotification(fsTok, {
+    type: ok ? (wasFailing ? 'recovery' : 'success') : 'failure',
+    createdAt: new Date().toISOString(),
+    dateLabel,
+    fileName: fileName || null,
+    sizeBytes: typeof sizeBytes === 'number' ? sizeBytes : null,
+    sha256: sha256 || null,
+    totalDocuments: typeof totalDocuments === 'number' ? totalDocuments : null,
+    error: error || null,
+    read: false,
+  });
+  return dedupeKey;
 }
 
 /* ---------- Google Drive (user OAuth, drive.file scope) ---------- */
@@ -391,6 +464,15 @@ async function finalizeJob(env, job, fsTok) {
   await env.BACKUP_KV.delete('job');
   await env.BACKUP_KV.put('lastCompletedDate', job.dateLabel);
 
+  const dedupeKey = await notifyOutcome(fsTok, {
+    ok: true,
+    dateLabel: job.dateLabel,
+    fileName,
+    sizeBytes: bodyBytes.length,
+    sha256: expectedSha256,
+    totalDocuments: job.totalDocuments,
+  });
+
   await writeStatus(fsTok, {
     driveBackupOk: true,
     driveBackupLastSuccessAt: new Date().toISOString(),
@@ -401,6 +483,7 @@ async function finalizeJob(env, job, fsTok) {
     driveBackupSha256: expectedSha256,
     driveBackupTotalDocuments: job.totalDocuments,
     driveBackupError: null,
+    driveBackupLastNotifDedupe: dedupeKey,
   });
 }
 
@@ -419,7 +502,7 @@ async function runTick(env, force) {
     if (ageMs < RETRY_COOLDOWN_MS) return; // still cooling down — try again on a later tick
     const lastDone = await env.BACKUP_KV.get('lastCompletedDate');
     if (lastDone === todayLabel) { await env.BACKUP_KV.delete('job'); return; } // a later tick already finished today's backup — just drop the stale error
-    try { await startNewJob(env, todayLabel); } catch (e) { await reportStartupError(env, e); } // always label the retry with TODAY's date, not the failed attempt's (which may now be yesterday)
+    try { await startNewJob(env, todayLabel); } catch (e) { await reportStartupError(env, todayLabel, e); } // always label the retry with TODAY's date, not the failed attempt's (which may now be yesterday)
     return;
   }
 
@@ -431,7 +514,11 @@ async function runTick(env, force) {
       job.error = String((e && e.message) || e);
       job.updatedAt = new Date().toISOString();
       await saveJob(env, job);
-      try { const fsTok = await firestoreToken(env); await writeStatus(fsTok, { driveBackupOk: false, driveBackupError: job.error, driveBackupLastAttemptAt: job.updatedAt }); } catch (e2) { /* best-effort */ }
+      try {
+        const fsTok = await firestoreToken(env);
+        const dedupeKey = await notifyOutcome(fsTok, { ok: false, dateLabel: job.dateLabel || todayLabel, error: job.error });
+        await writeStatus(fsTok, { driveBackupOk: false, driveBackupError: job.error, driveBackupLastAttemptAt: job.updatedAt, driveBackupLastNotifDedupe: dedupeKey });
+      } catch (e2) { /* best-effort */ }
     }
     return;
   }
@@ -446,13 +533,15 @@ async function runTick(env, force) {
   }
   const lastDone = await env.BACKUP_KV.get('lastCompletedDate');
   if (lastDone === todayLabel) return; // already backed up for this Djibouti calendar day
-  try { await startNewJob(env, todayLabel); } catch (e) { await reportStartupError(env, e); }
+  try { await startNewJob(env, todayLabel); } catch (e) { await reportStartupError(env, todayLabel, e); }
 }
 
-async function reportStartupError(env, e) {
+async function reportStartupError(env, dateLabelForNotif, e) {
   try {
     const fsTok = await firestoreToken(env);
-    await writeStatus(fsTok, { driveBackupOk: false, driveBackupError: 'startup: ' + String((e && e.message) || e), driveBackupLastAttemptAt: new Date().toISOString() });
+    const error = 'startup: ' + String((e && e.message) || e);
+    const dedupeKey = await notifyOutcome(fsTok, { ok: false, dateLabel: dateLabelForNotif, error });
+    await writeStatus(fsTok, { driveBackupOk: false, driveBackupError: error, driveBackupLastAttemptAt: new Date().toISOString(), driveBackupLastNotifDedupe: dedupeKey });
   } catch (e2) { /* best-effort */ }
 }
 

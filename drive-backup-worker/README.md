@@ -80,6 +80,14 @@ but no API token (this is how the Worker has been deployed so far in this projec
    silently corrupted — clear it and retry rather than deploying a broken file.
 5. Click **Deploy**.
 
+**Note:** in practice the dashboard's Quick Edit Monaco editor has at times stopped accepting any keyboard
+input at all (clicks moved the cursor, but no typed character was ever inserted, confirmed by zoomed
+screenshots) — a different, more severe failure than the auto-closing/autocomplete corruption the steps
+above work around, with no fix found other than abandoning the dashboard entirely for that session and
+using the Wrangler CLI path instead. If the fallback above seems unresponsive, don't trust a "Deploy" that
+followed garbled typing — switch to a Cloudflare API token and `wrangler deploy` instead; it has been the
+more reliable path every time it's been available.
+
 ## Testing a deployed change
 
 ```bash

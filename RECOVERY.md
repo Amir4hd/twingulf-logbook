@@ -119,6 +119,44 @@ Until both secrets are set, "Restore to test project…" fails with a clear mess
    to clear a Firestore database from the console. The test project itself, and its service-account key,
    can stay set up for the next check.
 
+## In-app backup notifications (admin only, no Claude/paid service dependency)
+
+Every nightly run of the Drive backup Worker now also writes one admin-only notification doc to a
+Firestore collection called `backupNotifications`, independent of the 30-day Claude health-check monitor
+described above (which stays temporary and self-disables on 2027-01-09; these notifications do not).
+
+- **Where to see them**: a bell button (🔔) now appears in the header for the admin device, next to
+  Setup, with a red count badge for unread notifications. Click it to see the list (date/time, file size,
+  record count, checksum-bearing success, or the error) and it marks everything currently shown as read.
+- **What triggers one**: every distinct backup outcome gets its own notification — a success, a failure
+  (with Google's own error text when it's an auth problem), or a recovery (a success right after a
+  failure). An unchanged, still-failing outcome retried on a later tick does **not** create a second
+  notification — only a genuinely new date, a new/changed error, or a recovery does. This is computed from
+  a `driveBackupLastNotifDedupe` field the Worker also writes onto the existing `config/driveBackupStatus`
+  doc, so there's no separate dedupe store to manage.
+- **26-hour stale warning**: the main dashboard (Control room → Overview) shows a persistent red warning
+  banner — the same visual style as the existing "die not cleaned" warning — whenever
+  `driveBackupLastSuccessAt` is missing or more than 26 hours old. It isn't dismissable; it only goes away
+  once a fresh success is recorded, and it re-checks itself every few seconds even if nothing else changes
+  (so it will appear on its own purely from time passing, not only after a new Firestore write).
+- **Everything above runs without Claude, without any paid service, and within the existing Firebase
+  Spark / Cloudflare free plans** — the Worker already had Firestore write access via its service account,
+  so no new secret or binding was needed.
+- **Browser push notifications (so an alert can reach you even with the Logbook closed) were evaluated,
+  not built** — see the "Browser push notifications" section of the project chat for the write-up: it's
+  technically possible on the free plans (raw Web Push + VAPID, no Firebase Cloud Messaging needed) but a
+  meaningfully larger, more fragile piece of work (payload encryption, VAPID signing from inside the
+  Worker, a push-subscription store, and a new service-worker `push` handler) than the in-app system above,
+  which already satisfies every requirement except "closed browser." Build it only if that specific gap
+  turns out to matter in practice.
+- **Deploying the Firestore rule for this**: a new `backupNotifications` rule was added to
+  `firestore.rules` (admin can read/mark-read; nothing else can create or delete — only the Worker's
+  service account, which bypasses rules, ever creates one). Rules changes in this repo are deployed
+  separately from the Cloudflare Pages site — run `firebase deploy --only firestore:rules` from this
+  folder (or paste `firestore.rules` into Firebase Console → Firestore Database → Rules → Publish) the
+  same way earlier rules changes here were deployed. Until that's done, the bell/badge will show a
+  permission error instead of the notification list.
+
 ## Recovering the real production database (manual, deliberate — not a button)
 
 This is only for real data loss. It is intentionally a few manual steps, not a single click, so it can't
