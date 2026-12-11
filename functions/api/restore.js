@@ -352,6 +352,14 @@ export async function onRequestPost({ request, env }) {
       return json(200, { job: safe });
     }
 
+    // TEMPORARY diagnostic (testing only, remove before production): dumps a slice of the stored
+    // emergency-backup buffer around a given character offset, to inspect a JSON parse failure.
+    if (action === 'diag-peek-buf') {
+      const off = Number(body.offset || 0);
+      const full = await ebAssemble(env, { ebBufChunkCount: (await kv.get('emergencyBackupMeta', { type: 'json' }) || {}).bufChunkCount });
+      return json(200, { totalLen: full.length, slice: full.slice(Math.max(0, off - 200), off + 200) });
+    }
+
     // TEMPORARY diagnostic (testing only, remove before production): times a single listOnePage call
     // for one named collection so a stuck backup-tick can be narrowed down to the specific call that's slow.
     if (action === 'diag-list-one') {
