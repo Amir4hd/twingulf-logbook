@@ -17,7 +17,10 @@
 const crypto = require('crypto');
 const readline = require('readline');
 
-const ITERATIONS = 210000; // OWASP's current PBKDF2-SHA256 recommendation (2026); safe to raise later if you want
+const ITERATIONS = 100000; // the maximum PBKDF2 iteration count Cloudflare Workers' WebCrypto will run
+// (confirmed by testing: 210000 was refused there with "iteration counts above 100000 are not
+// supported"). This is still a real, substantial iteration count -- do not raise it, the server
+// (functions/api/restore.js) would then fail to verify any password hashed with a higher number.
 const KEYLEN = 32;
 const DIGEST = 'sha256';
 

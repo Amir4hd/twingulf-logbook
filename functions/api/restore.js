@@ -184,6 +184,10 @@ async function verifyRecoveryPassword(env, password) {
   const parts = raw.split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return { ok: false, notConfigured: true };
   const iterations = Number(parts[1]);
+  // Cloudflare Workers' WebCrypto refuses PBKDF2 above 100000 iterations (confirmed by testing). A hash
+  // generated with a newer/different script version above that would otherwise fail with a confusing
+  // runtime error on every single attempt -- fail clearly instead.
+  if (!(iterations > 0) || iterations > 100000) return { ok: false, notConfigured: true, badIterations: true };
   let salt, expected;
   try { salt = Uint8Array.from(atob(parts[2]), (c) => c.charCodeAt(0)); expected = parts[3]; } catch (e) { return { ok: false, notConfigured: true }; }
   const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
