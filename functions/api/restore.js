@@ -236,6 +236,22 @@ function requireJob(job, jobId, authToken) {
 }
 function httpError(code, message) { const e = new Error(message); e.httpCode = code; return e; }
 
+// Guards against two overlapping executions of the same tick-type action (e.g. a client retry firing
+// while a slow earlier request is still actually running on Cloudflare's side, even though the client gave
+// up waiting on it) both read-modify-writing the job and the emergency-backup buffer at once. Without this,
+// each does its own KV get-then-put with no isolation, so whichever finishes last silently overwrites (not
+// merges) whatever the other had just appended -- discovered during testing as a corrupted, truncated
+// emergency-backup JSON blob. This is a short best-effort lock (KV has no compare-and-set), not a perfect
+// one, but it closes the specific race that caused that corruption.
+const LOCK_MS = 25000;
+async function acquireLock(env, job) {
+  if (job.lockedUntil && Date.now() < job.lockedUntil) {
+    throw httpError(409, 'Another step of this restore is still finishing. Wait a few seconds and try again.');
+  }
+  job.lockedUntil = Date.now() + LOCK_MS;
+  await saveJob(env, job);
+}
+
 /* ---------- emergency backup: same bounded-chunk-buffer pattern as drive-backup-worker/src/index.js,
    stored in RESTORE_KV instead of Google Drive -- this is a short-lived safety net for an undo, not a
    long-term backup (the nightly Drive backups already cover that). Only the single most recent one is
@@ -376,6 +392,7 @@ export async function onRequestPost({ request, env }) {
     if (action === 'backup-tick') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
+      await acquireLock(env, job);
       // Everything written to the emergency-backup buffer this tick is batched into ONE KV read+write at
       // the end (allPieces), instead of one KV round trip per page/collection. ebAppend's own cost grows
       // with however much is already buffered (it reads the whole current chunk, appends, writes it back),
@@ -412,6 +429,7 @@ export async function onRequestPost({ request, env }) {
         job.phase = 'running';
         await setMaintenance(tok, targetProj, true, job.id);
       }
+      job.lockedUntil = 0;
       await saveJob(env, job);
       return json(200, { done: job.phase === 'running', progress: job.ebTotal });
     }
@@ -419,6 +437,7 @@ export async function onRequestPost({ request, env }) {
     if (action === 'write') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to write yet (current phase: ' + job.phase + ').' });
+      await acquireLock(env, job);
       const collections = (body && typeof body.collections === 'object' && body.collections) || {};
       let n = 0;
       for (const docs of Object.values(collections)) { if (Array.isArray(docs)) n += docs.length; }
@@ -430,6 +449,7 @@ export async function onRequestPost({ request, env }) {
           catch (e) { job.failed.push(String((e && e.message) || e)); }
         }
       }
+      job.lockedUntil = 0;
       await saveJob(env, job);
       return json(200, { restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length });
     }
@@ -438,6 +458,7 @@ export async function onRequestPost({ request, env }) {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'rollback') return json(400, { error: 'Not a rollback job.' });
       if (job.phase === 'done') return json(200, { done: true, restored: job.restored, verified: job.verified });
+      await acquireLock(env, job);
       /* Re-read and re-parse the stored emergency backup every tick (never persisted back onto the job
          itself, which stays a small JSON blob in KV) -- simple and correct, and the factory's database is
          small enough that re-parsing a few hundred KB to a few MB of JSON per tick is cheap in practice. */
@@ -458,6 +479,7 @@ export async function onRequestPost({ request, env }) {
       }
       const done = job.cursor.chunk >= cids.length;
       if (done) { job.phase = 'done'; await setMaintenance(tok, targetProj, false, null); }
+      job.lockedUntil = 0;
       await saveJob(env, job);
       return json(200, { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length });
     }
@@ -465,10 +487,12 @@ export async function onRequestPost({ request, env }) {
     if (action === 'delete') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to delete yet.' });
+      await acquireLock(env, job);
       const paths = Array.isArray(body.paths) ? body.paths.slice(0, BATCH_LIMIT) : [];
       let deleted = 0; const failed = [];
       for (const p of paths) { try { await deleteDoc(tok, p, targetProj); deleted++; } catch (e) { failed.push(p); } }
       job.deleted = (job.deleted || 0) + deleted;
+      job.lockedUntil = 0;
       await saveJob(env, job);
       return json(200, { deleted: job.deleted, failed: failed.length });
     }
