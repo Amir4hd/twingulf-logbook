@@ -83,12 +83,28 @@ function readSA(raw) {
   return JSON.parse(s);
 }
 
+// Two caches for the derived Google OAuth access token: an in-memory Map (free, but only lives as long
+// as this particular Worker isolate does -- Cloudflare can and does spin up a fresh isolate between
+// requests that are seconds apart, especially for a slow-paced tick loop like restore's, which silently
+// invalidates it) and a KV-backed cache (durable across isolates). Signing the JWT assertion below is an
+// RSA-2048 sign via WebCrypto -- not free CPU, and it was being paid TWICE on every single tick (once for
+// the production admin-check token, once for the data token) whenever the in-memory cache missed. Live
+// testing showed ticks occasionally tripping Cloudflare's per-invocation CPU limit ("Worker exceeded
+// resource limits", 503) even on tiny collections where the per-document work was trivial -- this constant
+// per-request signing cost, not anything data-dependent, was the actual culprit. The KV cache makes that
+// cost paid roughly once per token lifetime (~1 hour) instead of on every cold isolate.
 const tokenCache = new Map();
-async function accessToken(sa) {
+async function accessToken(env, sa) {
   const now = Math.floor(Date.now() / 1000);
   const cacheKey = sa.client_email || sa.project_id || 'sa';
   const cached = tokenCache.get(cacheKey);
   if (cached && now < cached.expiry - 60) return cached.token;
+  if (env && env.RESTORE_KV) {
+    try {
+      const kvCached = await env.RESTORE_KV.get('oauthTok:' + cacheKey, { type: 'json' });
+      if (kvCached && now < kvCached.expiry - 60) { tokenCache.set(cacheKey, kvCached); return kvCached.token; }
+    } catch (e) { /* fall through to a fresh token */ }
+  }
   const head = b64uText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64uText(JSON.stringify({
     iss: sa.client_email, sub: sa.client_email, aud: 'https://oauth2.googleapis.com/token',
@@ -105,7 +121,9 @@ async function accessToken(sa) {
   });
   const j = await r.json();
   if (!r.ok || !j.access_token) throw new Error('token');
-  tokenCache.set(cacheKey, { token: j.access_token, expiry: now + (Number(j.expires_in) || 3600) });
+  const entry = { token: j.access_token, expiry: now + (Number(j.expires_in) || 3600) };
+  tokenCache.set(cacheKey, entry);
+  if (env && env.RESTORE_KV) { try { await env.RESTORE_KV.put('oauthTok:' + cacheKey, JSON.stringify(entry), { expirationTtl: Math.max(60, entry.expiry - now) }); } catch (e) { /* best-effort */ } }
   return j.access_token;
 }
 
@@ -328,7 +346,7 @@ export async function onRequestPost({ request, env }) {
   let uid;
   try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
   let prodTok;
-  try { prodTok = await accessToken(prodSa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
+  try { prodTok = await accessToken(env, prodSa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
   // The admin check always reads production's own admins/ doc, override or not -- read-only, and it's
   // what proves the caller is really an admin in the first place.
   try { if (!(await isAdminDoc(uid, prodTok))) return json(403, { error: 'Only the admin can use Production Restore.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
@@ -343,7 +361,7 @@ export async function onRequestPost({ request, env }) {
   if (String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim()) {
     let testSa;
     try { testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'RESTORE_TEST_TARGET_PROJECT_ID is set but RESTORE_FIREBASE_SERVICE_ACCOUNT is missing or invalid.' }); }
-    try { tok = await accessToken(testSa); } catch (e) { return json(500, { error: 'The RESTORE_FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
+    try { tok = await accessToken(env, testSa); } catch (e) { return json(500, { error: 'The RESTORE_FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
   }
   let body = {};
   try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
