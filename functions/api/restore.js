@@ -352,6 +352,19 @@ export async function onRequestPost({ request, env }) {
       return json(200, { job: safe });
     }
 
+    // TEMPORARY diagnostic (testing only, remove before production): times a single listOnePage call
+    // for one named collection so a stuck backup-tick can be narrowed down to the specific call that's slow.
+    if (action === 'diag-list-one') {
+      const cid = String(body.collectionId || '');
+      const t0 = Date.now();
+      try {
+        const page = await listOnePage(tok, targetProj, cid, body.pageToken || undefined);
+        return json(200, { ms: Date.now() - t0, count: page.documents.length, hasNext: !!page.nextPageToken });
+      } catch (e) {
+        return json(200, { ms: Date.now() - t0, error: String((e && e.message) || e) });
+      }
+    }
+
     if (action === 'backup-tick') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
