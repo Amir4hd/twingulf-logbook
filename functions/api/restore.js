@@ -243,18 +243,35 @@ function httpError(code, message) { const e = new Error(message); e.httpCode = c
 // merges) whatever the other had just appended -- discovered during testing as a corrupted, truncated
 // emergency-backup JSON blob. This is a short best-effort lock (KV has no compare-and-set), not a perfect
 // one, but it closes the specific race that caused that corruption.
-// Generous on purpose: testing showed a single tick can occasionally take 60-90s under load (KV
-// contention, a cold start), and if the lock's TTL is shorter than that, a client that gives up waiting
-// and retries can acquire a NEW lock while the ORIGINAL call is still genuinely running server-side --
-// recreating the exact race this lock exists to prevent, just with a narrower window. 2 minutes comfortably
-// outlasts any observed tick, while still being a bounded safety net if an invocation truly crashes.
+// Generous on purpose: testing showed a single tick can occasionally take many minutes under load (KV
+// contention, cold starts, flaky connectivity between the caller and Cloudflare), and if the lock's TTL is
+// shorter than that, a client that gives up waiting and retries can acquire a NEW lock while the ORIGINAL
+// call is still genuinely running server-side.
 const LOCK_MS = 120000;
+// A TTL alone only stops a NEW call from starting while the lock looks held -- it does nothing to stop an
+// old, still-running call from eventually finishing and overwriting newer state once its own lock has
+// expired and someone else has since taken over. Testing proved this happens: a years-old-feeling but
+// real scenario where an abandoned-looking call quietly kept running for 10+ minutes and, once it finally
+// finished, clobbered a KV buffer that a faster, later call had already completed and moved past (a
+// different corruption than the first race this lock closed, found during rollback testing).
+// So every real write first re-reads the job and checks lockToken is STILL this invocation's own token --
+// if some other invocation has since re-acquired the lock, this one is stale and must discard its own
+// work rather than save it. This can't be made fully atomic (KV has no compare-and-set), but checking
+// immediately before each write shrinks the unsafe window from "an entire tick's duration" to one KV
+// round trip, which is enough for a single-admin tool like this.
 async function acquireLock(env, job) {
   if (job.lockedUntil && Date.now() < job.lockedUntil) {
     throw httpError(409, 'Another step of this restore is still finishing. Wait a few seconds and try again.');
   }
+  const lockToken = crypto.randomUUID();
+  job.lockToken = lockToken;
   job.lockedUntil = Date.now() + LOCK_MS;
   await saveJob(env, job);
+  return lockToken;
+}
+async function stillHoldsLock(env, lockToken) {
+  const cur = await loadJob(env);
+  return !!(cur && cur.lockToken === lockToken);
 }
 
 /* ---------- emergency backup: same bounded-chunk-buffer pattern as drive-backup-worker/src/index.js,
@@ -397,7 +414,7 @@ export async function onRequestPost({ request, env }) {
     if (action === 'backup-tick') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
-      await acquireLock(env, job);
+      const lockToken = await acquireLock(env, job);
       // Everything written to the emergency-backup buffer this tick is batched into ONE KV read+write at
       // the end (allPieces), instead of one KV round trip per page/collection. ebAppend's own cost grows
       // with however much is already buffered (it reads the whole current chunk, appends, writes it back),
@@ -425,6 +442,12 @@ export async function onRequestPost({ request, env }) {
       }
       const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
       if (finishedCollecting) allPieces.push('},"counts":' + JSON.stringify(job.ebCounts) + ',"totalDocuments":' + job.ebTotal + '}');
+      // Fencing check: if this call has taken so long that someone else gave up on it and started a new
+      // one (which would have acquired a new lockToken), this call's results are stale -- discard them
+      // instead of writing stale/duplicate content into the buffer. See acquireLock's comment above.
+      if (!(await stillHoldsLock(env, lockToken))) {
+        return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk corrupting the backup.' });
+      }
       if (allPieces.length) await ebAppend(env, job, allPieces.join(''));
       if (finishedCollecting) {
         const full = await ebAssemble(env, job);
@@ -434,7 +457,7 @@ export async function onRequestPost({ request, env }) {
         job.phase = 'running';
         await setMaintenance(tok, targetProj, true, job.id);
       }
-      job.lockedUntil = 0;
+      job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
       return json(200, { done: job.phase === 'running', progress: job.ebTotal });
     }
@@ -442,7 +465,7 @@ export async function onRequestPost({ request, env }) {
     if (action === 'write') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to write yet (current phase: ' + job.phase + ').' });
-      await acquireLock(env, job);
+      const lockToken = await acquireLock(env, job);
       const collections = (body && typeof body.collections === 'object' && body.collections) || {};
       let n = 0;
       for (const docs of Object.values(collections)) { if (Array.isArray(docs)) n += docs.length; }
@@ -454,7 +477,10 @@ export async function onRequestPost({ request, env }) {
           catch (e) { job.failed.push(String((e && e.message) || e)); }
         }
       }
-      job.lockedUntil = 0;
+      if (!(await stillHoldsLock(env, lockToken))) {
+        return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk double-counting.' });
+      }
+      job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
       return json(200, { restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length });
     }
@@ -463,7 +489,7 @@ export async function onRequestPost({ request, env }) {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'rollback') return json(400, { error: 'Not a rollback job.' });
       if (job.phase === 'done') return json(200, { done: true, restored: job.restored, verified: job.verified });
-      await acquireLock(env, job);
+      const lockToken = await acquireLock(env, job);
       /* Re-read and re-parse the stored emergency backup every tick (never persisted back onto the job
          itself, which stays a small JSON blob in KV) -- simple and correct, and the factory's database is
          small enough that re-parsing a few hundred KB to a few MB of JSON per tick is cheap in practice. */
@@ -483,8 +509,11 @@ export async function onRequestPost({ request, env }) {
         if (job.cursor.offset >= docs.length) { job.cursor.chunk++; job.cursor.offset = 0; }
       }
       const done = job.cursor.chunk >= cids.length;
+      if (!(await stillHoldsLock(env, lockToken))) {
+        return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk double-counting.' });
+      }
       if (done) { job.phase = 'done'; await setMaintenance(tok, targetProj, false, null); }
-      job.lockedUntil = 0;
+      job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
       return json(200, { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length });
     }
@@ -492,12 +521,15 @@ export async function onRequestPost({ request, env }) {
     if (action === 'delete') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to delete yet.' });
-      await acquireLock(env, job);
+      const lockToken = await acquireLock(env, job);
       const paths = Array.isArray(body.paths) ? body.paths.slice(0, BATCH_LIMIT) : [];
       let deleted = 0; const failed = [];
       for (const p of paths) { try { await deleteDoc(tok, p, targetProj); deleted++; } catch (e) { failed.push(p); } }
+      if (!(await stillHoldsLock(env, lockToken))) {
+        return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk double-counting.' });
+      }
       job.deleted = (job.deleted || 0) + deleted;
-      job.lockedUntil = 0;
+      job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
       return json(200, { deleted: job.deleted, failed: failed.length });
     }
