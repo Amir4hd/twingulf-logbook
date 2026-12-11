@@ -282,28 +282,36 @@ async function stillHoldsLock(env, lockToken) {
   return !!(cur && cur.lockToken === lockToken);
 }
 
-/* ---------- emergency backup: stored in RESTORE_KV as ONE JSON-array value per collection
-   (key 'eb:col:<collectionId>'), plus a small 'emergencyBackupMeta' manifest naming the collections --
-   this is a short-lived safety net for an undo, not a long-term backup (the nightly Drive backups
-   already cover that). Only the single most recent one is kept; a new restore's emergency backup
-   replaces the previous one.
-   Earlier versions stored the WHOLE backup as one giant JSON blob under a single 'emergencyBackup' key,
-   re-parsing all of it (every collection, every document) on every single rollback-tick call. Live
-   testing against ~2500 documents showed this trips Cloudflare's per-invocation CPU limit ("Worker
-   exceeded resource limits", HTTP 503 with a Cloudflare HTML error page instead of JSON) -- the full-blob
-   JSON.parse cost is paid again on every tick even though each tick only needs one collection's worth of
-   documents. Splitting storage per collection means each tick parses only the (much smaller) collection
-   it's currently working through. ---------- */
-async function ebColAppend(env, cid, text) {
-  const key = 'eb:col:' + cid;
+/* ---------- emergency backup: stored in RESTORE_KV as many small fixed-size batches per collection
+   (key 'eb:batch:<collectionId>:<batchIndex>', each holding at most EB_BATCH_SIZE documents), plus a
+   small 'emergencyBackupMeta' manifest naming the collections and their document counts -- this is a
+   short-lived safety net for an undo, not a long-term backup (the nightly Drive backups already cover
+   that). Only the single most recent one is kept; a new restore's emergency backup replaces the previous
+   one.
+   Two earlier designs were tried and both tripped Cloudflare's per-invocation CPU limit ("Worker exceeded
+   resource limits", HTTP 503 with a Cloudflare HTML error page instead of JSON) once the backup reached
+   a few thousand documents: (1) one giant blob for the WHOLE backup, re-parsed in full on every
+   rollback-tick call, and (2) one blob per COLLECTION -- better, but a single collection can itself be
+   many MB (a 334-document "logs" collection measured at 5+MB live), and rollback-tick was still
+   re-parsing that whole collection on every tick while working through it. Fixed-size batches bound the
+   JSON.parse cost per tick to one small batch, independent of how big any single collection is. ---------- */
+const EB_BATCH_SIZE = 25;
+async function ebBatchAppend(env, cid, batchIdx, text) {
+  const key = 'eb:batch:' + cid + ':' + batchIdx;
   const existing = (await env.RESTORE_KV.get(key)) || '';
   await env.RESTORE_KV.put(key, existing + text);
 }
-async function ebColRead(env, cid) {
-  return (await env.RESTORE_KV.get('eb:col:' + cid)) || '[]';
+async function ebBatchRead(env, cid, batchIdx) {
+  const raw = (await env.RESTORE_KV.get('eb:batch:' + cid + ':' + batchIdx)) || '';
+  return JSON.parse('[' + raw + ']');
 }
-async function ebColClear(env, cids) {
-  for (const cid of (cids || [])) { try { await env.RESTORE_KV.delete('eb:col:' + cid); } catch (e) {} }
+async function ebClearAll(env, meta) {
+  if (!meta || !Array.isArray(meta.collections)) return;
+  for (const cid of meta.collections) {
+    const count = (meta.counts && meta.counts[cid]) || 0;
+    const numBatches = Math.max(1, Math.ceil(count / EB_BATCH_SIZE));
+    for (let b = 0; b < numBatches; b++) { try { await env.RESTORE_KV.delete('eb:batch:' + cid + ':' + b); } catch (e) {} }
+  }
 }
 
 async function setMaintenance(tok, targetProj, on, jobId) {
@@ -410,17 +418,18 @@ export async function onRequestPost({ request, env }) {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
       const lockToken = await acquireLock(env, job);
-      // Pieces collected THIS TICK, grouped by collection -- each collection's own pieces are flushed
-      // with one ebColAppend call per collection touched this tick (not per page), so a tick that only
-      // adds a page or two to one collection costs one KV round trip, not one per page. Each collection
-      // lives under its own KV key ('eb:col:<id>') specifically so that rollback-tick (below) only ever
-      // has to JSON.parse ONE collection's worth of documents per step, instead of the whole backup --
-      // see the comment on ebColAppend/ebColRead above for why that matters.
-      const piecesByCol = {};
-      const push = (cid, text) => { (piecesByCol[cid] = piecesByCol[cid] || []).push(text); };
+      // Pieces collected THIS TICK, grouped by (collection, fixed-size batch index) -- see the big
+      // comment above EB_BATCH_SIZE for why documents are chunked this finely rather than one blob per
+      // collection. piecesByBatch[cid][batchIdx] accumulates fragments; each (cid, batchIdx) pair is
+      // flushed with one ebBatchAppend call at the end of the tick, not one KV round trip per document.
+      const piecesByBatch = {};
+      const push = (cid, batchIdx, text) => {
+        const forCid = (piecesByBatch[cid] = piecesByBatch[cid] || {});
+        (forCid[batchIdx] = forCid[batchIdx] || []).push(text);
+      };
       if (job.ebCollections === null) {
         const oldMeta = await kv.get('emergencyBackupMeta', { type: 'json' });
-        if (oldMeta && Array.isArray(oldMeta.collections)) await ebColClear(env, oldMeta.collections);
+        if (oldMeta) await ebClearAll(env, oldMeta);
         const ids = []; let pt;
         do { const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
           const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken; } while (pt);
@@ -430,11 +439,16 @@ export async function onRequestPost({ request, env }) {
       while (pages < PAGES_PER_TICK && job.ebCollectionIndex < job.ebCollections.length) {
         const cid = job.ebCollections[job.ebCollectionIndex];
         const page = await listOnePage(tok, targetProj, cid, job.ebPageToken || undefined);
-        if ((job.ebCounts[cid] || 0) === 0) push(cid, '[');
-        page.documents.forEach((d, i) => { push(cid, ((job.ebCounts[cid] || 0) > 0 || i > 0 ? ',' : '') + JSON.stringify(d)); job.ebCounts[cid] = (job.ebCounts[cid] || 0) + 1; job.ebTotal++; });
+        page.documents.forEach((d) => {
+          const idx = job.ebCounts[cid] || 0;
+          const batchIdx = Math.floor(idx / EB_BATCH_SIZE);
+          const posInBatch = idx % EB_BATCH_SIZE;
+          push(cid, batchIdx, (posInBatch > 0 ? ',' : '') + JSON.stringify(d));
+          job.ebCounts[cid] = idx + 1; job.ebTotal++;
+        });
         pages++;
         if (page.nextPageToken) { job.ebPageToken = page.nextPageToken; }
-        else { push(cid, ']'); job.ebCollectionIndex++; job.ebPageToken = null; }
+        else { job.ebCollectionIndex++; job.ebPageToken = null; }
       }
       const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
       // Fencing check: if this call has taken so long that someone else gave up on it and started a new
@@ -443,7 +457,11 @@ export async function onRequestPost({ request, env }) {
       if (!(await stillHoldsLock(env, lockToken))) {
         return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk corrupting the backup.' });
       }
-      for (const cid of Object.keys(piecesByCol)) await ebColAppend(env, cid, piecesByCol[cid].join(''));
+      for (const cid of Object.keys(piecesByBatch)) {
+        for (const batchIdx of Object.keys(piecesByBatch[cid])) {
+          await ebBatchAppend(env, cid, batchIdx, piecesByBatch[cid][batchIdx].join(''));
+        }
+      }
       if (finishedCollecting) {
         await kv.put('emergencyBackupMeta', JSON.stringify({ takenAt: new Date().toISOString(), totalDocuments: job.ebTotal, forJobId: job.id, collections: job.ebCollections, counts: job.ebCounts }));
         job.phase = 'running';
@@ -482,23 +500,28 @@ export async function onRequestPost({ request, env }) {
       if (job.kind !== 'rollback') return json(400, { error: 'Not a rollback job.' });
       if (job.phase === 'done') return json(200, { done: true, restored: job.restored, verified: job.verified });
       const lockToken = await acquireLock(env, job);
-      // The manifest just names the collections (tiny, cheap to parse); each collection's documents are
-      // read and JSON.parsed from their OWN 'eb:col:<id>' key, and only once per chunk reached this tick
-      // -- never the whole backup at once. See the comment above ebColAppend for why: parsing the entire
-      // multi-MB backup on every tick tripped Cloudflare's per-invocation CPU limit during live testing.
+      // The manifest just names the collections and their document counts (tiny, cheap to parse). Each
+      // step reads and JSON.parses only the ONE small fixed-size batch ('eb:batch:<id>:<batchIndex>',
+      // EB_BATCH_SIZE documents each) covering the current cursor offset -- never a whole collection and
+      // never the whole backup. See the big comment above EB_BATCH_SIZE for why even a per-collection blob
+      // wasn't small enough (a 334-document collection measured at 5+MB live, re-parsed every tick while
+      // working through it, still tripped Cloudflare's per-invocation CPU limit).
       const meta = await kv.get('emergencyBackupMeta', { type: 'json' }) || {};
       const cids = meta.collections || [];
       let budget = BATCH_LIMIT;
       while (budget > 0 && job.cursor.chunk < cids.length) {
         const cid = cids[job.cursor.chunk];
-        const docs = JSON.parse(await ebColRead(env, cid));
-        while (budget > 0 && job.cursor.offset < docs.length) {
-          const doc = docs[job.cursor.offset];
+        const totalInCol = (meta.counts && meta.counts[cid]) || 0;
+        if (job.cursor.offset >= totalInCol) { job.cursor.chunk++; job.cursor.offset = 0; continue; }
+        const batchIdx = Math.floor(job.cursor.offset / EB_BATCH_SIZE);
+        const batchStart = batchIdx * EB_BATCH_SIZE;
+        const docsInBatch = await ebBatchRead(env, cid, batchIdx);
+        while (budget > 0 && job.cursor.offset < totalInCol && (job.cursor.offset - batchStart) < docsInBatch.length) {
+          const doc = docsInBatch[job.cursor.offset - batchStart];
           try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
           catch (e) { job.failed.push(String((e && e.message) || e)); }
           job.cursor.offset++; budget--;
         }
-        if (job.cursor.offset >= docs.length) { job.cursor.chunk++; job.cursor.offset = 0; }
       }
       const done = job.cursor.chunk >= cids.length;
       if (!(await stillHoldsLock(env, lockToken))) {
