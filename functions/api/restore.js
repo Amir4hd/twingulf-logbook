@@ -1,0 +1,432 @@
+/* Cloudflare Pages Function: the Production Restore wizard's server side (Setup -> Backup and restore ->
+   Production Restore). Unlike backup-restore.js (which only ever writes to a separate TEST Firebase
+   project), this file writes to the REAL production database -- that is the entire point of it -- so it
+   is built around several independent safety layers instead of one. See RECOVERY.md and the architecture
+   doc discussed with the admin for the full design. In short:
+
+     - Every write here needs BOTH a normal admin session (checked the same way as every other admin-only
+       endpoint in this app) AND a separate Master Recovery Password that only the admin knows and that
+       lives nowhere but one Cloudflare secret (RESTORE_MASTER_HASH) as a salted PBKDF2 hash -- never the
+       password itself, never in the frontend, Firestore, or GitHub.
+     - A restore always starts with an automatic, checksum-free-by-design emergency backup of the LIVE
+       data (stored in RESTORE_KV, not Google Drive, since it is only meant to last until the next restore
+       or rollback), before anything is overwritten.
+     - Work happens in small, resumable batches (a "job" tracked in RESTORE_KV) so no single request can
+       trip Cloudflare's per-invocation CPU limit, and a dropped connection can pick back up where it left
+       off, same pattern as drive-backup-worker's own resumable job.
+     - Every write is read back and compared afterward (fieldsEqual(), same as backup-restore.js) -- a doc
+       count alone is never enough to call a restore good.
+
+   ONE-TIME SETUP (do this once, in Cloudflare Pages > this project > Settings):
+     1. Functions > KV namespace bindings > add: RESTORE_KV = the "RESTORE_KV" namespace (already created).
+     2. Settings > Variables and Secrets > add a new Secret: RESTORE_MASTER_HASH
+          Generate its value by running, on your OWN computer, never here:
+            node generate-recovery-hash.js
+          and pasting the single line it prints (starts with "pbkdf2-sha256$"). See RECOVERY.md, "Master
+          Recovery Password", for the full walkthrough, and how to change or reset it later.
+     3. Nothing else: this reuses the FIREBASE_SERVICE_ACCOUNT secret that's already set up for backups
+        and password changes -- that key already has read/write access to the production database.
+   Until RESTORE_KV and RESTORE_MASTER_HASH both exist, every action below fails closed with a clear
+   message and changes nothing.
+
+   TESTING ESCAPE HATCH (must be unset before this is considered done): if the Cloudflare secret
+   RESTORE_TEST_TARGET_PROJECT_ID is set, ALL writes/deletes/reads of "production" below go to that
+   project instead of the real one -- this is only ever set temporarily, by Claude, pointed at the same
+   separate test project backup-restore.js already uses, to verify this file end-to-end without going
+   anywhere near real data. Confirm it is NOT set in Cloudflare before treating this as finished. */
+const PROD_PROJECT = 'twingulf-logbook-a06fa';
+const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
+
+const BATCH_LIMIT = 40;          // docs per write/delete tick -- keeps each request's outbound Firestore calls bounded
+const PAGES_PER_TICK = 6;        // Firestore list pages per backup-tick / list-paths call
+const AUTH_TTL_MS = 2 * 3600e3;  // a confirmed job's authorization is good for 2 hours of (resumable) work
+const FAIL_LIMIT = 5;            // consecutive wrong recovery-password attempts allowed
+const LOCKOUT_MS = 15 * 60e3;    // lockout once FAIL_LIMIT is reached
+
+const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uText = (s) => b64u(new TextEncoder().encode(s));
+
+function targetProject(env) {
+  const t = String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim();
+  return t || PROD_PROJECT;
+}
+
+function readSA(raw) {
+  let s = raw || '';
+  if (s && s.trim()[0] !== '{') s = atob(s.trim());
+  return JSON.parse(s);
+}
+
+const tokenCache = new Map();
+async function accessToken(sa) {
+  const now = Math.floor(Date.now() / 1000);
+  const cacheKey = sa.client_email || sa.project_id || 'sa';
+  const cached = tokenCache.get(cacheKey);
+  if (cached && now < cached.expiry - 60) return cached.token;
+  const head = b64uText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64uText(JSON.stringify({
+    iss: sa.client_email, sub: sa.client_email, aud: 'https://oauth2.googleapis.com/token',
+    scope: 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore',
+    iat: now, exp: now + 3000
+  }));
+  const pem = String(sa.private_key).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(head + '.' + claim));
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + head + '.' + claim + '.' + b64u(sig)
+  });
+  const j = await r.json();
+  if (!r.ok || !j.access_token) throw new Error('token');
+  tokenCache.set(cacheKey, { token: j.access_token, expiry: now + (Number(j.expires_in) || 3600) });
+  return j.access_token;
+}
+
+async function whoAmI(idToken) {
+  const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) });
+  const j = await r.json();
+  if (!r.ok || !j.users || !j.users[0]) throw new Error('auth');
+  return j.users[0].localId;
+}
+
+const adminCache = new Map();
+async function isAdminDoc(uid, tok) {
+  const now = Date.now();
+  const cached = adminCache.get(uid);
+  if (cached && now < cached.expiry) return cached.isAdmin;
+  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + PROD_PROJECT + '/databases/(default)/documents/admins/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 404) { adminCache.set(uid, { isAdmin: false, expiry: now + 120000 }); return false; }
+  if (!r.ok) throw new Error('firestore');
+  adminCache.set(uid, { isAdmin: true, expiry: now + 120000 });
+  return true;
+}
+
+function fieldsEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const aKeys = Object.keys(a), bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) { if (!(k in b)) return false; if (!fieldsEqual(a[k], b[k])) return false; }
+  return true;
+}
+
+/* Rewrites a doc's resource path off whichever project it says it's from and onto the target project,
+   then overwrites it there, then reads it back and deep-compares -- the same verification backup-restore.js
+   already relies on. Accepts a doc whose name is shaped like either project (production, since this reads
+   its own earlier backups; or the test project, during Claude's own verification pass). */
+function stripToRelativePath(name) {
+  const m = /\/databases\/\(default\)\/documents\/(.+)$/.exec(String(name || ''));
+  if (!m) throw new Error('bad doc');
+  return m[1];
+}
+async function putDoc(tok, doc, targetProj) {
+  if (!doc || typeof doc.name !== 'string') throw new Error('bad doc');
+  const rest = stripToRelativePath(doc.name);
+  const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + rest;
+  const sentFields = doc.fields || {};
+  const r = await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: sentFields }) });
+  if (!r.ok) throw new Error(rest);
+  try {
+    const vr = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
+    const vj = await vr.json();
+    if (vr.ok && fieldsEqual(sentFields, vj.fields || {})) return { path: rest, verified: true };
+    return { path: rest, verified: false };
+  } catch (e) { return { path: rest, verified: false }; }
+}
+async function getDoc(tok, path, targetProj) {
+  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('read:' + path);
+  return r.json();
+}
+async function deleteDoc(tok, path, targetProj) {
+  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { method: 'DELETE', headers: { Authorization: 'Bearer ' + tok } });
+  if (!r.ok && r.status !== 404) throw new Error('delete:' + path);
+}
+async function listOnePage(tok, targetProj, collectionId, pageToken) {
+  const u = new URL('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
+  u.searchParams.set('pageSize', '300');
+  if (pageToken) u.searchParams.set('pageToken', pageToken);
+  const r = await fetch(u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
+  const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
+  return { documents: j.documents || [], nextPageToken: j.nextPageToken || null };
+}
+function toFs(x) {
+  if (typeof x === 'string') return { stringValue: x };
+  if (typeof x === 'boolean') return { booleanValue: x };
+  if (typeof x === 'number') return { integerValue: String(Math.round(x)) };
+  if (x === null || x === undefined) return { nullValue: null };
+  if (Array.isArray(x)) return { arrayValue: { values: x.map(toFs) } };
+  if (typeof x === 'object') { const fields = {}; for (const k in x) fields[k] = toFs(x[k]); return { mapValue: { fields } }; }
+  return { nullValue: null };
+}
+
+/* ---------- Master Recovery Password: PBKDF2-SHA256 verify + brute-force lockout, both server-side only.
+   The secret's format is "pbkdf2-sha256$<iterations>$<salt base64>$<hash base64>" -- see
+   generate-recovery-hash.js, which is the only thing that ever produces one. ---------- */
+function constantTimeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function verifyRecoveryPassword(env, password) {
+  const raw = String(env.RESTORE_MASTER_HASH || '').trim();
+  if (!raw) return { ok: false, notConfigured: true };
+  const parts = raw.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return { ok: false, notConfigured: true };
+  const iterations = Number(parts[1]);
+  let salt, expected;
+  try { salt = Uint8Array.from(atob(parts[2]), (c) => c.charCodeAt(0)); expected = parts[3]; } catch (e) { return { ok: false, notConfigured: true }; }
+  const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, keyMaterial, 256);
+  const gotB64 = btoa(String.fromCharCode(...new Uint8Array(bits)));
+  return { ok: constantTimeEqual(gotB64, expected) };
+}
+async function checkRecoveryPassword(env, uid, password) {
+  const kv = env.RESTORE_KV;
+  const failKey = 'restoreFail:' + uid;
+  const fail = (await kv.get(failKey, { type: 'json' })) || { count: 0, lockUntil: 0 };
+  const now = Date.now();
+  if (fail.lockUntil && now < fail.lockUntil) {
+    return { ok: false, locked: true, retryAfterSec: Math.ceil((fail.lockUntil - now) / 1000) };
+  }
+  const v = await verifyRecoveryPassword(env, password);
+  if (v.notConfigured) return { ok: false, notConfigured: true };
+  if (v.ok) { await kv.delete(failKey); return { ok: true }; }
+  fail.count = (fail.count || 0) + 1;
+  if (fail.count >= FAIL_LIMIT) { fail.lockUntil = now + LOCKOUT_MS; fail.count = 0; }
+  await kv.put(failKey, JSON.stringify(fail));
+  if (fail.lockUntil) return { ok: false, locked: true, retryAfterSec: Math.ceil(LOCKOUT_MS / 1000) };
+  return { ok: false, remaining: FAIL_LIMIT - fail.count };
+}
+
+/* ---------- job state (one restore or rollback at a time) ---------- */
+async function loadJob(env) { return env.RESTORE_KV.get('restoreJob', { type: 'json' }); }
+async function saveJob(env, job) { job.updatedAt = new Date().toISOString(); await env.RESTORE_KV.put('restoreJob', JSON.stringify(job)); }
+async function clearJob(env) { await env.RESTORE_KV.delete('restoreJob'); }
+function requireJob(job, jobId, authToken) {
+  if (!job) throw httpError(409, 'No restore is in progress. Start again from the beginning.');
+  if (job.id !== jobId) throw httpError(409, 'That restore is no longer the active one. Reopen the wizard.');
+  if (job.authToken !== authToken) throw httpError(401, 'That authorization is not valid. Reopen the wizard and confirm again.');
+  if (Date.now() > job.authExpiresAt) throw httpError(401, 'That authorization has expired. Reopen the wizard and confirm again.');
+}
+function httpError(code, message) { const e = new Error(message); e.httpCode = code; return e; }
+
+/* ---------- emergency backup: same bounded-chunk-buffer pattern as drive-backup-worker/src/index.js,
+   stored in RESTORE_KV instead of Google Drive -- this is a short-lived safety net for an undo, not a
+   long-term backup (the nightly Drive backups already cover that). Only the single most recent one is
+   kept; a new restore's emergency backup replaces the previous one. ---------- */
+async function ebAppend(env, job, text) {
+  if (!job.ebBufChunkCount) job.ebBufChunkCount = 1;
+  const idx = job.ebBufChunkCount - 1, key = 'eb:buf:' + idx;
+  const existing = (await env.RESTORE_KV.get(key)) || '';
+  if (existing.length + text.length > 20 * 1024 * 1024) { job.ebBufChunkCount = idx + 2; await env.RESTORE_KV.put('eb:buf:' + (idx + 1), text); }
+  else await env.RESTORE_KV.put(key, existing + text);
+}
+async function ebAssemble(env, job) {
+  let full = ''; for (let i = 0; i < (job.ebBufChunkCount || 0); i++) full += (await env.RESTORE_KV.get('eb:buf:' + i)) || ''; return full;
+}
+async function ebClear(env, chunkCount) { for (let i = 0; i < (chunkCount || 0); i++) await env.RESTORE_KV.delete('eb:buf:' + i); }
+
+async function setMaintenance(tok, targetProj, on, jobId) {
+  const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/config/maintenanceMode';
+  await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: toFs({ on, jobId: jobId || null, since: new Date().toISOString() }).mapValue.fields }) });
+}
+
+export async function onRequestPost({ request, env }) {
+  const kv = env.RESTORE_KV;
+  if (!kv) return json(500, { error: 'Restore is not set up yet: add the RESTORE_KV namespace binding in Cloudflare Pages > Settings > Functions.' });
+  let sa;
+  try { sa = readSA(env.FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'Server setup missing: add FIREBASE_SERVICE_ACCOUNT in Cloudflare Pages.' }); }
+  const idToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  let uid;
+  try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
+  let tok;
+  try { tok = await accessToken(sa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
+  try { if (!(await isAdminDoc(uid, tok))) return json(403, { error: 'Only the admin can use Production Restore.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
+
+  const targetProj = targetProject(env);
+  let body = {};
+  try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
+  const action = String(body.action || '');
+
+  try {
+    if (action === 'diff') {
+      const collections = (body && typeof body.collections === 'object' && body.collections) || {};
+      let added = 0, changed = 0, unchanged = 0; const byCollection = {};
+      for (const [cid, docs] of Object.entries(collections)) {
+        if (!Array.isArray(docs)) continue;
+        byCollection[cid] = byCollection[cid] || { added: 0, changed: 0, unchanged: 0 };
+        for (const doc of docs) {
+          let rest; try { rest = stripToRelativePath(doc.name); } catch (e) { continue; }
+          let cur = null; try { cur = await getDoc(tok, rest, targetProj); } catch (e) { cur = null; }
+          if (!cur) { added++; byCollection[cid].added++; }
+          else if (fieldsEqual(doc.fields || {}, cur.fields || {})) { unchanged++; byCollection[cid].unchanged++; }
+          else { changed++; byCollection[cid].changed++; }
+        }
+      }
+      return json(200, { added, changed, unchanged, byCollection });
+    }
+
+    if (action === 'list-paths') {
+      const collection = String(body.collection || '');
+      if (!collection) return json(400, { error: 'Missing collection.' });
+      let pageToken = body.pageToken || undefined, pages = 0; const paths = [];
+      do {
+        const page = await listOnePage(tok, targetProj, collection, pageToken);
+        page.documents.forEach((d) => { try { paths.push(stripToRelativePath(d.name)); } catch (e) {} });
+        pageToken = page.nextPageToken; pages++;
+      } while (pageToken && pages < PAGES_PER_TICK);
+      return json(200, { paths, nextPageToken: pageToken || null });
+    }
+
+    if (action === 'confirm' || action === 'rollback-confirm') {
+      const pw = String(body.recoveryPassword || '');
+      if (!pw) return json(400, { error: 'The Master Recovery Password is required.' });
+      const existing = await loadJob(env);
+      if (existing && existing.phase !== 'done' && existing.phase !== 'error') return json(409, { error: 'A restore is already in progress. Finish, cancel, or reopen it instead of starting another.' });
+      const check = await checkRecoveryPassword(env, uid, pw);
+      if (check.notConfigured) return json(500, { error: 'The Master Recovery Password has not been set up yet. See RECOVERY.md, "Master Recovery Password".' });
+      if (check.locked) return json(423, { error: 'Too many wrong attempts. Try again in about ' + Math.ceil(check.retryAfterSec / 60) + ' minutes.' });
+      if (!check.ok) return json(401, { error: 'Wrong Master Recovery Password' + (check.remaining ? ' (' + check.remaining + ' attempt' + (check.remaining === 1 ? '' : 's') + ' left before a lockout).' : '.') });
+
+      if (action === 'rollback-confirm') {
+        const meta = await kv.get('emergencyBackupMeta', { type: 'json' });
+        if (!meta) return json(409, { error: 'There is no emergency backup to roll back to yet (one is taken automatically at the start of every restore).' });
+        const job = { id: crypto.randomUUID(), kind: 'rollback', phase: 'running', authToken: crypto.randomUUID(), authExpiresAt: Date.now() + AUTH_TTL_MS,
+          createdAt: new Date().toISOString(), createdBy: uid, cursor: { chunk: 0, offset: 0 }, restored: 0, verified: 0, mismatched: [], failed: [], total: meta.totalDocuments || 0 };
+        await saveJob(env, job);
+        await setMaintenance(tok, targetProj, true, job.id);
+        return json(200, { jobId: job.id, authToken: job.authToken, total: job.total });
+      }
+
+      const scope = (body.scope && typeof body.scope === 'object') ? body.scope : { mode: 'selective', collections: [] };
+      const job = { id: crypto.randomUUID(), kind: 'restore', phase: 'backup', authToken: crypto.randomUUID(), authExpiresAt: Date.now() + AUTH_TTL_MS,
+        createdAt: new Date().toISOString(), createdBy: uid, scope, ebCollections: null, ebCollectionIndex: 0, ebPageToken: null, ebCounts: {}, ebTotal: 0, ebBufChunkCount: 0,
+        restored: 0, verified: 0, mismatched: [], failed: [] };
+      await saveJob(env, job);
+      return json(200, { jobId: job.id, authToken: job.authToken });
+    }
+
+    if (action === 'status') {
+      const job = await loadJob(env);
+      if (!job) return json(200, { job: null });
+      const { authToken, ...safe } = job; // eslint-disable-line no-unused-vars
+      return json(200, { job: safe });
+    }
+
+    if (action === 'backup-tick') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
+      if (job.ebCollections === null) {
+        const ids = []; let pt;
+        do { const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
+          const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken; } while (pt);
+        job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
+        await ebAppend(env, job, '{"project":"' + targetProj + '","takenAt":"' + new Date().toISOString() + '","collections":{');
+      }
+      let pages = 0, firstInColl = job.ebPageToken == null && (job.ebCounts[job.ebCollections[job.ebCollectionIndex]] || 0) === 0;
+      while (pages < PAGES_PER_TICK && job.ebCollectionIndex < job.ebCollections.length) {
+        const cid = job.ebCollections[job.ebCollectionIndex];
+        const page = await listOnePage(tok, targetProj, cid, job.ebPageToken || undefined);
+        const pieces = [];
+        if ((job.ebCounts[cid] || 0) === 0) pieces.push((job.ebCollectionIndex === 0 ? '' : ',') + JSON.stringify(cid) + ':[');
+        page.documents.forEach((d, i) => { pieces.push(((job.ebCounts[cid] || 0) > 0 || i > 0 ? ',' : '') + JSON.stringify(d)); job.ebCounts[cid] = (job.ebCounts[cid] || 0) + 1; job.ebTotal++; });
+        if (pieces.length) await ebAppend(env, job, pieces.join(''));
+        pages++;
+        if (page.nextPageToken) { job.ebPageToken = page.nextPageToken; }
+        else { await ebAppend(env, job, ']'); job.ebCollectionIndex++; job.ebPageToken = null; }
+      }
+      if (job.ebCollectionIndex >= job.ebCollections.length) {
+        await ebAppend(env, job, '},"counts":' + JSON.stringify(job.ebCounts) + ',"totalDocuments":' + job.ebTotal + '}');
+        const full = await ebAssemble(env, job);
+        await ebClear(env, (await kv.get('emergencyBackupMeta', { type: 'json' }) || {}).bufChunkCount);
+        await kv.put('emergencyBackup', full);
+        await kv.put('emergencyBackupMeta', JSON.stringify({ takenAt: new Date().toISOString(), totalDocuments: job.ebTotal, forJobId: job.id, bufChunkCount: job.ebBufChunkCount }));
+        job.phase = 'running';
+        await setMaintenance(tok, targetProj, true, job.id);
+      }
+      await saveJob(env, job);
+      return json(200, { done: job.phase === 'running', progress: job.ebTotal });
+    }
+
+    if (action === 'write') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to write yet (current phase: ' + job.phase + ').' });
+      const collections = (body && typeof body.collections === 'object' && body.collections) || {};
+      let n = 0;
+      for (const docs of Object.values(collections)) { if (Array.isArray(docs)) n += docs.length; }
+      if (n > BATCH_LIMIT) return json(400, { error: 'Send at most ' + BATCH_LIMIT + ' documents per batch.' });
+      for (const docs of Object.values(collections)) {
+        if (!Array.isArray(docs)) continue;
+        for (const doc of docs) {
+          try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
+          catch (e) { job.failed.push(String((e && e.message) || e)); }
+        }
+      }
+      await saveJob(env, job);
+      return json(200, { restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length });
+    }
+
+    if (action === 'rollback-tick') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      if (job.kind !== 'rollback') return json(400, { error: 'Not a rollback job.' });
+      if (job.phase === 'done') return json(200, { done: true, restored: job.restored, verified: job.verified });
+      /* Re-read and re-parse the stored emergency backup every tick (never persisted back onto the job
+         itself, which stays a small JSON blob in KV) -- simple and correct, and the factory's database is
+         small enough that re-parsing a few hundred KB to a few MB of JSON per tick is cheap in practice. */
+      const raw = await kv.get('emergencyBackup');
+      const parsed = JSON.parse(raw || '{"collections":{}}');
+      const cols = parsed.collections || {};
+      const cids = Object.keys(cols);
+      let budget = BATCH_LIMIT;
+      while (budget > 0 && job.cursor.chunk < cids.length) {
+        const cid = cids[job.cursor.chunk], docs = cols[cid] || [];
+        while (budget > 0 && job.cursor.offset < docs.length) {
+          const doc = docs[job.cursor.offset];
+          try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
+          catch (e) { job.failed.push(String((e && e.message) || e)); }
+          job.cursor.offset++; budget--;
+        }
+        if (job.cursor.offset >= docs.length) { job.cursor.chunk++; job.cursor.offset = 0; }
+      }
+      const done = job.cursor.chunk >= cids.length;
+      if (done) { job.phase = 'done'; await setMaintenance(tok, targetProj, false, null); }
+      await saveJob(env, job);
+      return json(200, { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length });
+    }
+
+    if (action === 'delete') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to delete yet.' });
+      const paths = Array.isArray(body.paths) ? body.paths.slice(0, BATCH_LIMIT) : [];
+      let deleted = 0; const failed = [];
+      for (const p of paths) { try { await deleteDoc(tok, p, targetProj); deleted++; } catch (e) { failed.push(p); } }
+      job.deleted = (job.deleted || 0) + deleted;
+      await saveJob(env, job);
+      return json(200, { deleted: job.deleted, failed: failed.length });
+    }
+
+    if (action === 'finish') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      await setMaintenance(tok, targetProj, false, null);
+      job.phase = 'done'; await saveJob(env, job);
+      return json(200, { ok: true, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, deleted: job.deleted || 0 });
+    }
+
+    if (action === 'cancel') {
+      const job = await loadJob(env);
+      if (job && job.id === body.jobId) { await setMaintenance(tok, targetProj, false, null); await clearJob(env); }
+      return json(200, { ok: true });
+    }
+
+    return json(400, { error: 'Unknown action.' });
+  } catch (e) {
+    const code = (e && e.httpCode) || 500;
+    return json(code, { error: (e && e.message) || 'Server error.' });
+  }
+}
+export async function onRequest() { return json(405, { error: 'Use POST.' }); }

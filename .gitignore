@@ -1,3 +1,4 @@
 .secrets/
 drive-backup-worker/.wrangler/
+.wrangler/
 

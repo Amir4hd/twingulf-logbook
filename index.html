@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v193';
+const APP_V='plant-v194';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5673,7 +5673,7 @@ function setupBody(){
   if(sec==='ck')return menu+ckSetupHTML()+'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save cooking test</button></div>';
   if(sec==='ops')return menu+'<div id="opHost"></div>'+(S.opsView==='hist'?'':'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save operators</button></div>');
   if(sec==='acct')return menu+'<div id="acctHost"></div><div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save account passwords</button></div>';
-  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+backupCardHTML()+driveBackupCardHTML();
+  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+backupCardHTML()+driveBackupCardHTML()+productionRestoreCardHTML();
   const a=c.areas.find(x=>x.id===sec);
   if(a)return menu+'<section class="card scard" data-area="'+esc(a.id)+'"><header class="shead"><div class="sic" aria-hidden="true">'+setIco((SET_CATS.find(k=>k[2].indexOf(a.id)>=0)||[0,'other'])[1])+'</div><div><h2>'+esc(a.name)+'</h2><p class="muted">Limits that are blank are not checked. “Σ” marks a reading that is a total for the hour (packs, kg) and is added up into daily totals. Type the normal min and max for each reading and the app will flag values outside them.</p></div></header>'+
     '<div class="prow h"><span>Reading</span><span>Group</span><span>Unit</span><span>Min</span><span>Max</span><span>Σ</span></div><div class="plist">'+a.params.filter(p=>!(String(a.id).indexOf('pack_')===0&&WIN_IDS.indexOf(p.id)>=0)).map(paramRow).join('')+'</div>'+
@@ -5856,6 +5856,200 @@ function paintDriveBackup(){
   if(d.driveBackupError)rows.push('<span style="color:var(--bad)">Last error: '+esc(d.driveBackupError)+(d.driveBackupLastAttemptAt?' ('+esc(dlbl(d.driveBackupLastAttemptAt))+')':'')+'</span>');
   el.innerHTML=rows.join('<br>');
 }
+/* Full-screen lock shown on every device except the one actively driving a Production Restore (which has
+   its own wizard overlay open instead). Nothing to configure -- purely driven by config/maintenanceMode,
+   which only the restore wizard's server side ever sets, and only for as long as a restore is running. */
+function paintMaintLock(){
+  const on=!!(S.maint&&S.maint.on)&&!(S.prw);
+  let el=$('#maintLock');
+  if(!on){if(el)el.remove();return;}
+  if(el)return;
+  el=document.createElement('div');el.id='maintLock';el.className='ovl';el.style.zIndex=99998;
+  el.innerHTML='<div class="dlg" role="alertdialog" aria-modal="true"><h2>Logbook is under maintenance</h2><p>An administrator is restoring the database. This should only take a few minutes — try again shortly.</p></div>';
+  document.body.appendChild(el);
+}
+/* ---------- Production Restore wizard: three screens the admin sees (select backup -> restoration type ->
+   confirm/review/restore), everything else (emergency backup, maintenance mode, the restore itself,
+   verification, turning maintenance mode back off) automatic from the one Restore click onward. See
+   functions/api/restore.js for the server side and RECOVERY.md for the Master Recovery Password. */
+function productionRestoreCardHTML(){
+  if(!adminEff())return '';
+  return '<section class="card" style="border-left:6px solid var(--bad);margin-top:20px"><h2>Production Restore</h2>'+
+   '<p class="muted small">Restores the real factory database from a backup. Needs your admin password <b>and</b> a separate Master Recovery Password known only to you. Takes an automatic emergency backup first, locks out other devices while it runs, and verifies every record afterward. This is different from "Restore from backup (test project only)" above, which never touches the real database.</p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn big" id="sProdRestore" style="border-color:var(--bad);color:var(--bad)">Open Production Restore…</button><button type="button" class="btn" id="sProdRollback">Roll back last restore…</button></div></section>';
+}
+function prwClose(){const w=$('#prwOvl');if(w)w.remove();document.removeEventListener('keydown',prwEsc);S.prw=null;}
+function prwEsc(e){if(e.key==='Escape'&&!(S.prw&&S.prw.busy))prwClose();}
+function prwParseFile(file){
+  return file.text().then(t=>{
+    const data=JSON.parse(t);
+    if(!data||typeof data.collections!=='object')throw new Error('not a backup file');
+    return data;
+  });
+}
+function prwCollectionList(parsed){return Object.keys(parsed.collections||{}).sort();}
+function prwFlatDocs(parsed,mode,sel){
+  const out=[];const cols=parsed.collections||{};
+  for(const cid of Object.keys(cols)){
+    if(mode==='selective'&&sel.indexOf(cid)<0)continue;
+    for(const d of (cols[cid]||[]))out.push([cid,d]);
+  }
+  return out;
+}
+function openRestoreWizard(){
+  if(!adminEff()){toast('Only the admin can use Production Restore.',true);return;}
+  S.prw={step:1,file:null,parsed:null,mode:'full',sel:[],jobId:null,authToken:null,diff:null,busy:false};
+  const w=document.createElement('div');w.id='prwOvl';w.className='ovl';
+  w.innerHTML='<div class="dlg prw" role="dialog" aria-modal="true" aria-labelledby="prwT" style="max-width:560px"><h2 id="prwT">Production Restore</h2><div id="prwBody"></div></div>';
+  document.body.appendChild(w);
+  document.addEventListener('keydown',prwEsc);
+  w.addEventListener('mousedown',e=>{if(e.target===w&&!S.prw.busy)prwClose();});
+  prwRenderStep();
+}
+function prwRenderStep(){
+  const p=S.prw;if(!p)return;const b=$('#prwBody');if(!b)return;
+  if(p.step===1){
+    b.innerHTML='<p class="muted small">Step 1 of 3 — select the backup to restore from.</p>'+
+      '<p class="muted small">From a Google Drive backup: open <a href="https://drive.google.com/drive/search?q=Twin%20Gulf%20Logbook%20Backups" target="_blank" rel="noopener">the Drive backups folder ↗</a>, download the file you want, then choose it below.</p>'+
+      '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="prwFile" accept="application/json,.json"></div>'+
+      '<p class="muted small" id="prwMsg"></p>'+
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn" id="prwCancel">Cancel</button><button type="button" class="btn pri big" id="prwNext1" disabled>Next</button></div>';
+    const fi=$('#prwFile'),msg=$('#prwMsg'),nx=$('#prwNext1');
+    fi.onchange=async()=>{
+      const f=fi.files&&fi.files[0];if(!f){nx.disabled=true;return;}
+      msg.textContent='Reading file…';nx.disabled=true;
+      try{p.parsed=await prwParseFile(f);p.file=f;
+        const n=prwFlatDocs(p.parsed,'full',[]).length;
+        msg.textContent='Backup taken '+(p.parsed.takenAt?dlbl(p.parsed.takenAt):'at an unknown time')+' · '+n+' records across '+prwCollectionList(p.parsed).length+' collections.';
+        nx.disabled=false;
+      }catch(e){msg.textContent='That file is not a valid backup.';p.parsed=null;}
+    };
+    $('#prwCancel').onclick=prwClose;
+    nx.onclick=()=>{p.step=2;prwRenderStep();};
+  }else if(p.step===2){
+    const cols=prwCollectionList(p.parsed);
+    b.innerHTML='<p class="muted small">Step 2 of 3 — choose what to restore.</p>'+
+      '<label class="l" style="display:flex;gap:10px;align-items:center;flex-direction:row"><input type="radio" name="prwMode" value="full" checked style="width:20px;height:20px"> <span><b>Full restore</b> — writes every record in the backup, and removes anything live that is not in it.</span></label>'+
+      '<label class="l" style="display:flex;gap:10px;align-items:center;flex-direction:row;margin-top:8px"><input type="radio" name="prwMode" value="selective" style="width:20px;height:20px"> <span><b>Selective restore</b> — only the collections you pick below. Nothing else is ever touched or deleted.</span></label>'+
+      '<div id="prwSelBox" style="display:none;margin:10px 0 0 30px">'+cols.map(c=>'<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" class="prwSelC" value="'+esc(c)+'"> '+esc(c)+'</label>').join('')+'</div>'+
+      '<div class="row" style="margin-top:14px"><button type="button" class="btn" id="prwBack2">Back</button><button type="button" class="btn pri big" id="prwNext2">Next</button></div>';
+    $$('input[name="prwMode"]').forEach(r=>r.onchange=()=>{$('#prwSelBox').style.display=r.value==='selective'&&r.checked?'block':(document.querySelector('input[name="prwMode"]:checked').value==='selective'?'block':'none');});
+    $('#prwBack2').onclick=()=>{p.step=1;prwRenderStep();};
+    $('#prwNext2').onclick=()=>{
+      p.mode=document.querySelector('input[name="prwMode"]:checked').value;
+      p.sel=$$('.prwSelC').filter(x=>x.checked).map(x=>x.value);
+      if(p.mode==='selective'&&!p.sel.length){toast('Pick at least one collection.',true);return;}
+      p.step=3;prwRenderStep();
+    };
+  }else if(p.step===3){
+    b.innerHTML='<p class="muted small">Step 3 of 3 — confirm your identity, review, and restore.</p>'+
+      '<label class="l">Admin password<input type="password" id="prwAdminPw" autocomplete="current-password"></label>'+
+      '<label class="l">Master Recovery Password<input type="password" id="prwRecPw" autocomplete="off"></label>'+
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn" id="prwBack3">Back</button><button type="button" class="btn pri big" id="prwReview">Review changes</button></div>'+
+      '<div id="prwDiff" style="margin-top:14px"></div>';
+    $('#prwBack3').onclick=()=>{p.step=2;prwRenderStep();};
+    $('#prwReview').onclick=()=>prwReview();
+  }
+}
+async function prwReview(){
+  const p=S.prw,dEl=$('#prwDiff'),btn=$('#prwReview');
+  const adminPw=$('#prwAdminPw').value,recPw=$('#prwRecPw').value;
+  if(!adminPw||!recPw){toast('Both passwords are required.',true);return;}
+  p.adminPw=adminPw;p.recPw=recPw;
+  btn.disabled=true;p.busy=true;dEl.innerHTML='Checking your admin password…';
+  try{await S.user.reauthPassword(adminPw);}catch(e){dEl.innerHTML='<span style="color:var(--bad)">'+esc(e.message)+'</span>';btn.disabled=false;p.busy=false;return;}
+  const docs=prwFlatDocs(p.parsed,p.mode,p.sel);
+  let added=0,changed=0,unchanged=0;const BATCH=40;
+  for(let i=0;i<docs.length;i+=BATCH){
+    dEl.innerHTML='Comparing against the live database… '+Math.min(i+BATCH,docs.length)+' of '+docs.length;
+    const payload={collections:{}};
+    for(const [cid,d] of docs.slice(i,i+BATCH))(payload.collections[cid]=payload.collections[cid]||[]).push(d);
+    let r;try{r=await S.user.restoreCall(Object.assign({action:'diff'},payload));}catch(e){dEl.innerHTML='<span style="color:var(--bad)">'+esc(e.message)+'</span>';btn.disabled=false;p.busy=false;return;}
+    added+=r.added;changed+=r.changed;unchanged+=r.unchanged;
+  }
+  let removed=0;
+  if(p.mode==='full'){
+    const backupPaths=new Set(docs.map(([cid,d])=>{try{return d.name.replace(/^.*\/documents\//,'');}catch(e){return null;}}));
+    for(const cid of prwCollectionList(p.parsed)){
+      let pageToken;
+      do{
+        let r;try{r=await S.user.restoreCall({action:'list-paths',collection:cid,pageToken});}catch(e){break;}
+        (r.paths||[]).forEach(path=>{if(!backupPaths.has(path))removed++;});
+        pageToken=r.nextPageToken;
+      }while(pageToken);
+    }
+  }
+  p.diff={added,changed,unchanged,removed};
+  dEl.innerHTML='<div class="status" style="margin-bottom:10px">Added <b>'+added+'</b> · Changed <b>'+changed+'</b> · Unchanged <b>'+unchanged+'</b>'+(p.mode==='full'?' · Will remove <b>'+removed+'</b>':'')+'</div>'+
+    '<button type="button" class="btn pri big" id="prwGo" style="border-color:var(--bad);background:var(--bad)">Restore</button>';
+  $('#prwGo').onclick=()=>prwConfirmAndGo();
+  btn.disabled=false;p.busy=false;
+}
+async function prwConfirmAndGo(){
+  const p=S.prw;
+  const n=prwFlatDocs(p.parsed,p.mode,p.sel).length;
+  const warn=p.mode==='full'?(' This will also permanently remove '+p.diff.removed+' live record(s) not in the backup.'):'';
+  if(!await ask({title:'Overwrite the real production database?',msg:'This writes '+n+' record(s) into the live Twin Gulf Logbook, after taking an automatic emergency backup first.'+warn+' This cannot be undone except by rolling back that emergency backup.',ok:'Yes, overwrite production'}))return;
+  const b=$('#prwBody');p.busy=true;
+  b.innerHTML='<p id="prwProg">Starting…</p>';
+  const prog=t=>{const el=$('#prwProg');if(el)el.textContent=t;};
+  try{
+    const conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel}});
+    p.jobId=conf.jobId;p.authToken=conf.authToken;
+    prog('Taking an automatic emergency backup of the live data…');
+    let done=false;
+    while(!done){const r=await S.user.restoreCall({action:'backup-tick',jobId:p.jobId,authToken:p.authToken});done=r.done;if(!done)prog('Taking an automatic emergency backup… '+r.progress+' records so far.');}
+    prog('Maintenance mode is on. Restoring…');
+    const docs=prwFlatDocs(p.parsed,p.mode,p.sel);const BATCH=40;let restored=0,verified=0,mismatched=0,failed=0;
+    for(let i=0;i<docs.length;i+=BATCH){
+      const payload={collections:{}};
+      for(const [cid,d] of docs.slice(i,i+BATCH))(payload.collections[cid]=payload.collections[cid]||[]).push(d);
+      const r=await S.user.restoreCall(Object.assign({action:'write',jobId:p.jobId,authToken:p.authToken},payload));
+      restored=r.restored;verified=r.verified;mismatched=r.mismatched;failed=r.failed;
+      prog('Restoring… '+restored+' of '+docs.length+' records written, '+verified+' verified so far.');
+    }
+    let deleted=0;
+    if(p.mode==='full'){
+      const backupPaths=new Set(docs.map(([cid,d])=>{try{return d.name.replace(/^.*\/documents\//,'');}catch(e){return null;}}));
+      for(const cid of prwCollectionList(p.parsed)){
+        let pageToken;
+        do{
+          const lp=await S.user.restoreCall({action:'list-paths',collection:cid,pageToken});
+          const toDel=(lp.paths||[]).filter(path=>!backupPaths.has(path));
+          for(let i=0;i<toDel.length;i+=40){const r=await S.user.restoreCall({action:'delete',jobId:p.jobId,authToken:p.authToken,paths:toDel.slice(i,i+40)});deleted=r.deleted;prog('Removing records absent from the backup… '+deleted+' removed so far.');}
+          pageToken=lp.nextPageToken;
+        }while(pageToken);
+      }
+    }
+    prog('Verifying and turning maintenance mode back off…');
+    const fin=await S.user.restoreCall({action:'finish',jobId:p.jobId,authToken:p.authToken});
+    const ok=fin.mismatched===0&&fin.failed===0;
+    b.innerHTML='<p style="font-weight:600;color:'+(ok?'var(--ok)':'var(--bad)')+'">'+(ok?'✓ Restore complete and fully verified.':'Restore finished with some issues.')+'</p>'+
+      '<p class="muted small">Restored '+fin.restored+' · Verified '+fin.verified+(fin.mismatched?' · '+fin.mismatched+' did not match after being read back':'')+(fin.failed?' · '+fin.failed+' failed':'')+(fin.deleted?' · Removed '+fin.deleted:'')+'.</p>'+
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone">Close</button></div>';
+    $('#prwDone').onclick=prwClose;
+    toast(ok?'Production restore complete.':'Production restore finished with issues — see the summary.',!ok);
+  }catch(e){
+    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…" or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
+    $('#prwDone2').onclick=prwClose;
+  }
+  p.busy=false;
+}
+async function prwRollback(){
+  if(!adminEff()){toast('Only the admin can roll back a restore.',true);return;}
+  const adminPw=prompt('Admin password:');if(!adminPw)return;
+  const recPw=prompt('Master Recovery Password:');if(!recPw)return;
+  try{
+    await S.user.reauthPassword(adminPw);
+    const conf=await S.user.restoreCall({action:'rollback-confirm',recoveryPassword:recPw});
+    if(!await ask({title:'Roll back to the pre-restore emergency backup?',msg:'This overwrites the live database with the automatic emergency backup taken just before the last restore ('+conf.total+' records). This cannot be undone.',ok:'Yes, roll back'})){
+      await S.user.restoreCall({action:'cancel',jobId:conf.jobId,authToken:conf.authToken});return;
+    }
+    let done=false,r;
+    while(!done){r=await S.user.restoreCall({action:'rollback-tick',jobId:conf.jobId,authToken:conf.authToken});done=r.done;toast('Rolling back… '+r.progress);}
+    toast('Rollback complete: '+r.restored+' restored, '+r.verified+' verified.');
+  }catch(e){toast(e.message,true);}
+}
 async function clearTest(){
   if(!adminEff()){toast('Only the admin can clear data.',true);return;}
   const sel=$$('input[data-c]').filter(x=>x.checked).map(x=>x.dataset.c);if(!sel.length){toast('Tick at least one item.',true);return;}
@@ -5901,6 +6095,8 @@ function bindSetup(rootSel,lim){
   {const cl=$('#sClear');if(cl)cl.onclick=clearTest;}
   {const dl=$('#sBackupDl');if(dl)dl.onclick=downloadBackup;}
   {const rg=$('#sBackupGo');if(rg)rg.onclick=restoreBackupFlow;}
+  {const pr=$('#sProdRestore');if(pr)pr.onclick=openRestoreWizard;}
+  {const prb=$('#sProdRollback');if(prb)prb.onclick=prwRollback;}
   const rs=$('#sReset');
   if(rs)rs.onclick=async()=>{if(!await ask({title:'Restore the starter setup?',msg:'Readings, limits and units return to the starter list. Operators are not changed.',ok:'Yes, restore'}))return;try{await S.db.doc('config/main').delete();S.setupEditing=false;toast('Starter setup restored.');}catch(e){toast(dbErr(e),true);}};
 }
@@ -6596,6 +6792,7 @@ async function boot(){
     if(S.view==='home'&&!S.dev&&!($('#pcPw')&&$('#pcPw').value))renderHome();
   },e=>toast(dbErr(e),true));
   S.db.doc('config/levels').onSnapshot(snap=>{S.lvl=snap.exists?snap.data():null;try{if(S.view==='area')refreshRecent();if($('#ptBody'))paintPoints();}catch(e){}},e=>{});
+  S.db.doc('config/maintenanceMode').onSnapshot(snap=>{S.maint=snap.exists?snap.data():null;paintMaintLock();},e=>{});
   await resolveAccount();await evalGate();
 }
 /* ---------- language (English / French) ---------- */

@@ -140,24 +140,81 @@ code and a Firestore rule for comparatively little benefit. If you want a browsa
 straightforward to re-add, but there's no leftover rule or write to clean up: it was fully removed from
 both the Worker and the client.
 
-## Recovering the real production database (manual, deliberate — not a button)
+## Recovering the real production database: the Production Restore wizard
 
-This is only for real data loss. It is intentionally a few manual steps, not a single click, so it can't
-happen by accident.
+Setup → Backup and restore → **Production Restore**. This writes to the real, live Twin Gulf Logbook
+database — unlike "Restore from backup (test project only)" above it, which never touches production.
+It needs no code, no terminal, and no help from Claude to run. Three screens:
 
-1. **Take a fresh backup first**, even if the database looks broken — Setup → Download backup now (or the
-   latest file in Google Drive → "Twin Gulf Logbook Backups" → Daily/Monthly/Annual). You want a snapshot
-   of the *current* bad state before touching anything, in case the restore itself needs undoing.
-2. Confirm which backup you're restoring from and when it was taken (the Setup download, and every Drive
-   backup's filename, both carry the date).
-3. Both the manual download and the Google Drive backup produce the exact same JSON shape — the format
-   Firestore's own `gcloud firestore import` does **not** expect (that only reads its own managed-export
-   format, which this project doesn't produce — see "Alternative considered" below). Restoring this JSON
-   format into the real production database is **intentionally not a button anywhere in this app** — it
-   needs a dedicated one-off script, run by you, with your own credentials. Ask for this explicitly when
-   it's actually needed; it has not been pre-built, on purpose, so it can't be triggered by accident.
-4. After the import finishes, open the app as admin and spot-check the areas that mattered (recent
-   readings, open jobs, operator list) before telling anyone to resume normal use.
+1. **Select a backup** — a file downloaded from Google Drive ("Twin Gulf Logbook Backups" folder, a link
+   to it is right there in the wizard), or a local backup file from "Download backup now".
+2. **Choose restoration type** — Full restore (also removes anything live that isn't in the backup) or
+   Selective restore (only the collections you pick; nothing else is ever touched).
+3. **Confirm identity, review, and restore** — your admin password *and* the separate Master Recovery
+   Password (below), then a plain-language count of what will change, then one Restore button that itself
+   asks for an explicit "yes, overwrite production" confirmation.
+
+From that click on, everything else is automatic: a fresh emergency backup is taken and verified first,
+maintenance mode locks out other devices, the restore runs in small resumable steps, every record is read
+back and compared against the backup afterward, and maintenance mode turns itself back off once that's
+done. If a restore is interrupted (closed tab, lost connection), reopening the wizard picks it back up —
+it does not ask for the Master Recovery Password again for the *same* restore, only for a new one.
+
+**If a restore itself turns out to be the problem**, "Roll back last restore…" next to it restores the
+automatic emergency backup taken just before it — same identity checks, same one-click-isn't-enough
+confirmation. Only the single most recent emergency backup is kept (it is a short-lived undo, not a
+long-term backup — the nightly Google Drive backups already cover that).
+
+This wizard is built and maintained in `functions/api/restore.js`; the architecture behind it (why it
+needs its own Master Recovery Password, how the resumable batches and quotas work) was discussed and
+agreed on before it was built, in a design doc, not repeated here.
+
+## Master Recovery Password
+
+A second password, completely separate from your normal admin password, required (together with it) for
+every production restore and every rollback. It is created and known only to you — no part of the app, and
+no other administrator, can view, change, or reset it from inside the Logbook. It lives nowhere but one
+Cloudflare secret (`RESTORE_MASTER_HASH`), as a salted hash — never the password itself.
+
+### Setting it for the first time
+
+1. On your own computer (never anyone else's), with Node.js installed, open a terminal in this project's
+   folder and run:
+   ```
+   node generate-recovery-hash.js
+   ```
+2. Type a password (at least 12 characters) when asked, then type it again to confirm. Nothing you type is
+   shown, saved, or logged anywhere — if you mistype and the two don't match, it tells you and you just run
+   it again.
+3. It prints one line starting `pbkdf2-sha256$...` — that is the only thing that needs to leave your
+   computer. Copy the whole line.
+4. In Cloudflare: **Pages → twingulf-logbook → Settings → Variables and Secrets → Add secret**, name
+   `RESTORE_MASTER_HASH`, value = the line you just copied. Save.
+5. That's it — no redeploy needed, no code change. The very next restore or rollback attempt will ask for
+   this password, together with your normal admin password.
+
+### Changing or resetting it later
+
+There is deliberately no in-app way to do this — the whole point is that no one but you can touch it from
+the Logbook itself. To change it (including if you've forgotten it and need to set a brand-new one):
+
+1. Run `node generate-recovery-hash.js` again, on your own computer, with the new password.
+2. Copy the new `pbkdf2-sha256$...` line it prints.
+3. In Cloudflare: **Pages → twingulf-logbook → Settings → Variables and Secrets → RESTORE_MASTER_HASH →
+   Edit** (or delete and re-add it), paste the new line, save.
+4. The old password stops working the moment you save the new secret — nothing else to do.
+
+**If you lose it and haven't written it down anywhere safe:** there is no recovery path, by design — that's
+what makes it yours alone. Generate a brand-new one the same way (steps above) and set it as the secret;
+this doesn't affect anything else in the app, including any restore that isn't currently in progress.
+
+### Why a separate password at all
+
+Your normal admin password already controls a great deal in this app. If it were ever guessed, shared,
+or used from an unlocked device, a single extra layer that only *you* hold — never typed anywhere day to
+day, never stored in Firestore or the frontend, rate-limited against guessing, and checked fresh for every
+new restore or rollback — means that password alone is never enough to overwrite or roll back the real
+factory database.
 
 ## Alternative considered: Firestore's own managed export (needs Blaze — not pursued)
 

@@ -146,6 +146,24 @@
       let j={};try{j=await r.json();}catch(e){}
       if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
       return j;},
+    /* Re-enters the CURRENT admin's own password against Firebase Auth itself, without signing out or
+       switching accounts -- a wrong password simply rejects, the existing session is untouched either way.
+       Used by the Production Restore wizard's step 3 identity check, separate from (and in addition to)
+       the Master Recovery Password, which the server checks on its own. */
+    reauthPassword:async(password)=>{
+      const u=await signedIn();
+      if(!u.email)throw new Error('This account has no password to re-check.');
+      const cred=firebase.auth.EmailAuthProvider.credential(u.email,password);
+      try{await u.reauthenticateWithCredential(cred);}catch(e){throw new Error('Wrong admin password.');}
+      return true;},
+    /* Thin, generic wrapper around /api/restore -- the Production Restore wizard's one endpoint, actions
+       dispatched by payload.action (see the comment at the top of functions/api/restore.js). */
+    restoreCall:async(payload)=>{
+      const u=await signedIn();const tok=await u.getIdToken();
+      let r;try{r=await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:JSON.stringify(payload)});}catch(e){throw new Error('No connection to the server.');}
+      let j={};try{j=await r.json();}catch(e){}
+      if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
+      return j;},
     can:async()=>true,isOwner:async()=>false};
   const downloads={save:async x=>{const b=new Blob([x.data],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=x.filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}};
   window.addEventListener('plant-write-error',e=>{const t=document.getElementById('toast');const m=(e.detail&&e.detail.code==='permission-denied')?'This account is not allowed to save that. Ask the admin.':'A saved entry could not be sent to the server.';if(t){t.className='toast bad';t.textContent=m;t.hidden=false;setTimeout(()=>{t.hidden=true},8000);}else alert(m);});
