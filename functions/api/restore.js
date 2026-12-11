@@ -50,6 +50,17 @@ const FAIL_LIMIT = 5;            // consecutive wrong recovery-password attempts
 const LOCKOUT_MS = 15 * 60e3;    // lockout once FAIL_LIMIT is reached
 
 const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
+// Every outbound call (Google OAuth, Firestore) goes through this instead of a bare fetch(), so a slow or
+// stuck upstream fails with a clear, labeled error in a bounded time instead of hanging the whole request
+// (and the resumable job it's part of) indefinitely.
+const FETCH_TIMEOUT_MS = 15000;
+async function fx(label, url, opts) {
+  try {
+    return await fetch(url, { ...opts, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  } catch (e) {
+    throw new Error(label + ' timed out or failed: ' + ((e && e.message) || e));
+  }
+}
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const b64uText = (s) => b64u(new TextEncoder().encode(s));
 
@@ -80,7 +91,7 @@ async function accessToken(sa) {
   const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
   const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(head + '.' + claim));
-  const r = await fetch('https://oauth2.googleapis.com/token', {
+  const r = await fx('oauth token exchange', 'https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + head + '.' + claim + '.' + b64u(sig)
   });
@@ -91,7 +102,7 @@ async function accessToken(sa) {
 }
 
 async function whoAmI(idToken) {
-  const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) });
+  const r = await fx('verify sign-in', 'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) });
   const j = await r.json();
   if (!r.ok || !j.users || !j.users[0]) throw new Error('auth');
   return j.users[0].localId;
@@ -102,7 +113,7 @@ async function isAdminDoc(uid, tok) {
   const now = Date.now();
   const cached = adminCache.get(uid);
   if (cached && now < cached.expiry) return cached.isAdmin;
-  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + PROD_PROJECT + '/databases/(default)/documents/admins/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + tok } });
+  const r = await fx('admin check', 'https://firestore.googleapis.com/v1/projects/' + PROD_PROJECT + '/databases/(default)/documents/admins/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + tok } });
   if (r.status === 404) { adminCache.set(uid, { isAdmin: false, expiry: now + 120000 }); return false; }
   if (!r.ok) throw new Error('firestore');
   adminCache.set(uid, { isAdmin: true, expiry: now + 120000 });
@@ -132,30 +143,30 @@ async function putDoc(tok, doc, targetProj) {
   const rest = stripToRelativePath(doc.name);
   const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + rest;
   const sentFields = doc.fields || {};
-  const r = await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: sentFields }) });
+  const r = await fx('write doc', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: sentFields }) });
   if (!r.ok) throw new Error(rest);
   try {
-    const vr = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
+    const vr = await fx('verify doc', url, { headers: { Authorization: 'Bearer ' + tok } });
     const vj = await vr.json();
     if (vr.ok && fieldsEqual(sentFields, vj.fields || {})) return { path: rest, verified: true };
     return { path: rest, verified: false };
   } catch (e) { return { path: rest, verified: false }; }
 }
 async function getDoc(tok, path, targetProj) {
-  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { headers: { Authorization: 'Bearer ' + tok } });
+  const r = await fx('read doc', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { headers: { Authorization: 'Bearer ' + tok } });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error('read:' + path);
   return r.json();
 }
 async function deleteDoc(tok, path, targetProj) {
-  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { method: 'DELETE', headers: { Authorization: 'Bearer ' + tok } });
+  const r = await fx('delete doc', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { method: 'DELETE', headers: { Authorization: 'Bearer ' + tok } });
   if (!r.ok && r.status !== 404) throw new Error('delete:' + path);
 }
 async function listOnePage(tok, targetProj, collectionId, pageToken) {
   const u = new URL('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
   u.searchParams.set('pageSize', '300');
   if (pageToken) u.searchParams.set('pageToken', pageToken);
-  const r = await fetch(u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
+  const r = await fx('list page:' + collectionId, u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
   const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
   return { documents: j.documents || [], nextPageToken: j.nextPageToken || null };
 }
@@ -243,7 +254,7 @@ async function ebClear(env, chunkCount) { for (let i = 0; i < (chunkCount || 0);
 
 async function setMaintenance(tok, targetProj, on, jobId) {
   const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/config/maintenanceMode';
-  await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: toFs({ on, jobId: jobId || null, since: new Date().toISOString() }).mapValue.fields }) });
+  await fx('set maintenance mode', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: toFs({ on, jobId: jobId || null, since: new Date().toISOString() }).mapValue.fields }) });
 }
 
 export async function onRequestPost({ request, env }) {
@@ -346,7 +357,7 @@ export async function onRequestPost({ request, env }) {
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
       if (job.ebCollections === null) {
         const ids = []; let pt;
-        do { const r = await fetch('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
+        do { const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
           const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken; } while (pt);
         job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
         await ebAppend(env, job, '{"project":"' + targetProj + '","takenAt":"' + new Date().toISOString() + '","collections":{');
