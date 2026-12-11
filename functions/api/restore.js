@@ -372,7 +372,7 @@ export async function onRequestPost({ request, env }) {
     // emergency-backup buffer around a given character offset, to inspect a JSON parse failure.
     if (action === 'diag-peek-buf') {
       const off = Number(body.offset || 0);
-      const full = await ebAssemble(env, { ebBufChunkCount: (await kv.get('emergencyBackupMeta', { type: 'json' }) || {}).bufChunkCount });
+      const full = (await kv.get('emergencyBackup')) || '';
       return json(200, { totalLen: full.length, slice: full.slice(Math.max(0, off - 200), off + 200) });
     }
 
