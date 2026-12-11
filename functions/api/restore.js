@@ -368,27 +368,35 @@ export async function onRequestPost({ request, env }) {
     if (action === 'backup-tick') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
+      // Everything written to the emergency-backup buffer this tick is batched into ONE KV read+write at
+      // the end (allPieces), instead of one KV round trip per page/collection. ebAppend's own cost grows
+      // with however much is already buffered (it reads the whole current chunk, appends, writes it back),
+      // so calling it several times per tick -- once per page, as the original version did -- made later
+      // ticks (once the buffer has grown to hundreds of KB or more) take far longer than the 15s fetch
+      // timeout, since each call re-transfers the whole accumulated chunk. One flush per tick keeps that
+      // cost to a single KV round trip no matter how many pages this tick processed.
+      const allPieces = [];
       if (job.ebCollections === null) {
         const ids = []; let pt;
         do { const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
           const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken; } while (pt);
         job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
-        await ebAppend(env, job, '{"project":"' + targetProj + '","takenAt":"' + new Date().toISOString() + '","collections":{');
+        allPieces.push('{"project":"' + targetProj + '","takenAt":"' + new Date().toISOString() + '","collections":{');
       }
-      let pages = 0, firstInColl = job.ebPageToken == null && (job.ebCounts[job.ebCollections[job.ebCollectionIndex]] || 0) === 0;
+      let pages = 0;
       while (pages < PAGES_PER_TICK && job.ebCollectionIndex < job.ebCollections.length) {
         const cid = job.ebCollections[job.ebCollectionIndex];
         const page = await listOnePage(tok, targetProj, cid, job.ebPageToken || undefined);
-        const pieces = [];
-        if ((job.ebCounts[cid] || 0) === 0) pieces.push((job.ebCollectionIndex === 0 ? '' : ',') + JSON.stringify(cid) + ':[');
-        page.documents.forEach((d, i) => { pieces.push(((job.ebCounts[cid] || 0) > 0 || i > 0 ? ',' : '') + JSON.stringify(d)); job.ebCounts[cid] = (job.ebCounts[cid] || 0) + 1; job.ebTotal++; });
-        if (pieces.length) await ebAppend(env, job, pieces.join(''));
+        if ((job.ebCounts[cid] || 0) === 0) allPieces.push((job.ebCollectionIndex === 0 ? '' : ',') + JSON.stringify(cid) + ':[');
+        page.documents.forEach((d, i) => { allPieces.push(((job.ebCounts[cid] || 0) > 0 || i > 0 ? ',' : '') + JSON.stringify(d)); job.ebCounts[cid] = (job.ebCounts[cid] || 0) + 1; job.ebTotal++; });
         pages++;
         if (page.nextPageToken) { job.ebPageToken = page.nextPageToken; }
-        else { await ebAppend(env, job, ']'); job.ebCollectionIndex++; job.ebPageToken = null; }
+        else { allPieces.push(']'); job.ebCollectionIndex++; job.ebPageToken = null; }
       }
-      if (job.ebCollectionIndex >= job.ebCollections.length) {
-        await ebAppend(env, job, '},"counts":' + JSON.stringify(job.ebCounts) + ',"totalDocuments":' + job.ebTotal + '}');
+      const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
+      if (finishedCollecting) allPieces.push('},"counts":' + JSON.stringify(job.ebCounts) + ',"totalDocuments":' + job.ebTotal + '}');
+      if (allPieces.length) await ebAppend(env, job, allPieces.join(''));
+      if (finishedCollecting) {
         const full = await ebAssemble(env, job);
         await ebClear(env, (await kv.get('emergencyBackupMeta', { type: 'json' }) || {}).bufChunkCount);
         await kv.put('emergencyBackup', full);
