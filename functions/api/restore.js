@@ -243,7 +243,12 @@ function httpError(code, message) { const e = new Error(message); e.httpCode = c
 // merges) whatever the other had just appended -- discovered during testing as a corrupted, truncated
 // emergency-backup JSON blob. This is a short best-effort lock (KV has no compare-and-set), not a perfect
 // one, but it closes the specific race that caused that corruption.
-const LOCK_MS = 25000;
+// Generous on purpose: testing showed a single tick can occasionally take 60-90s under load (KV
+// contention, a cold start), and if the lock's TTL is shorter than that, a client that gives up waiting
+// and retries can acquire a NEW lock while the ORIGINAL call is still genuinely running server-side --
+// recreating the exact race this lock exists to prevent, just with a narrower window. 2 minutes comfortably
+// outlasts any observed tick, while still being a bounded safety net if an invocation truly crashes.
+const LOCK_MS = 120000;
 async function acquireLock(env, job) {
   if (job.lockedUntil && Date.now() < job.lockedUntil) {
     throw httpError(409, 'Another step of this restore is still finishing. Wait a few seconds and try again.');
