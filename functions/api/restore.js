@@ -32,8 +32,14 @@
    TESTING ESCAPE HATCH (must be unset before this is considered done): if the Cloudflare secret
    RESTORE_TEST_TARGET_PROJECT_ID is set, ALL writes/deletes/reads of "production" below go to that
    project instead of the real one -- this is only ever set temporarily, by Claude, pointed at the same
-   separate test project backup-restore.js already uses, to verify this file end-to-end without going
-   anywhere near real data. Confirm it is NOT set in Cloudflare before treating this as finished. */
+   separate test project backup-restore.js already uses. Because a service account's credentials only
+   work against its OWN project, this also switches which key signs those data requests: to
+   RESTORE_FIREBASE_SERVICE_ACCOUNT (the test project's own key, already set up for backup-restore.js)
+   instead of FIREBASE_SERVICE_ACCOUNT (production's). The one exception is the admin check itself, which
+   always reads production's own admins/ collection with FIREBASE_SERVICE_ACCOUNT, override or not --
+   that's read-only, and it's what proves the caller is really an admin. Confirm
+   RESTORE_TEST_TARGET_PROJECT_ID is NOT set in Cloudflare before treating this as finished -- with it
+   unset, every data operation below uses FIREBASE_SERVICE_ACCOUNT against the real project, full stop. */
 const PROD_PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 
@@ -239,16 +245,29 @@ async function setMaintenance(tok, targetProj, on, jobId) {
 export async function onRequestPost({ request, env }) {
   const kv = env.RESTORE_KV;
   if (!kv) return json(500, { error: 'Restore is not set up yet: add the RESTORE_KV namespace binding in Cloudflare Pages > Settings > Functions.' });
-  let sa;
-  try { sa = readSA(env.FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'Server setup missing: add FIREBASE_SERVICE_ACCOUNT in Cloudflare Pages.' }); }
+  let prodSa;
+  try { prodSa = readSA(env.FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'Server setup missing: add FIREBASE_SERVICE_ACCOUNT in Cloudflare Pages.' }); }
   const idToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   let uid;
   try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
-  let tok;
-  try { tok = await accessToken(sa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
-  try { if (!(await isAdminDoc(uid, tok))) return json(403, { error: 'Only the admin can use Production Restore.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
+  let prodTok;
+  try { prodTok = await accessToken(prodSa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
+  // The admin check always reads production's own admins/ doc, override or not -- read-only, and it's
+  // what proves the caller is really an admin in the first place.
+  try { if (!(await isAdminDoc(uid, prodTok))) return json(403, { error: 'Only the admin can use Production Restore.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
 
   const targetProj = targetProject(env);
+  // Every ACTUAL data operation below uses this token instead. Normally it's the same production key
+  // (prodTok); only when RESTORE_TEST_TARGET_PROJECT_ID is set does it switch to the test project's own
+  // service account -- a production key simply has no IAM permissions on a different project, so without
+  // this, "testing" would just fail with permission-denied rather than risk touching production, but it
+  // also wouldn't test anything. See the file-level comment above.
+  let tok = prodTok;
+  if (String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim()) {
+    let testSa;
+    try { testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'RESTORE_TEST_TARGET_PROJECT_ID is set but RESTORE_FIREBASE_SERVICE_ACCOUNT is missing or invalid.' }); }
+    try { tok = await accessToken(testSa); } catch (e) { return json(500, { error: 'The RESTORE_FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
+  }
   let body = {};
   try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
   const action = String(body.action || '');
