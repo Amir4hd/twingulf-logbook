@@ -157,13 +157,30 @@
       try{await u.reauthenticateWithCredential(cred);}catch(e){throw new Error('Wrong admin password.');}
       return true;},
     /* Thin, generic wrapper around /api/restore -- the Production Restore wizard's one endpoint, actions
-       dispatched by payload.action (see the comment at the top of functions/api/restore.js). */
+       dispatched by payload.action (see the comment at the top of functions/api/restore.js).
+       Retries a small, specific set of TRANSIENT failures with backoff instead of throwing immediately:
+       a 503 with a non-JSON body (Cloudflare's own "Worker exceeded resource limits" error page, seen
+       live during testing on rare occasions even after CPU-usage fixes -- no amount of code tuning fully
+       eliminates it, since Cloudflare's CPU-time enforcement has some inherent jitter) and a 409 whose
+       message says a previous step is "still finishing" (this server's own lock, see acquireLock in
+       restore.js). Both are safe to retry as-is: every tick-style action is protected by a fencing token
+       that discards stale results rather than double-applying them, so retrying just waits out the lock
+       or the crashed invocation and tries again. Every other failure (wrong password, permission denied,
+       bad request, server misconfiguration) is NOT in this set and still throws immediately, same as
+       before -- those are not transient and retrying would just repeat them. Without this, a single rare
+       transient blip could abort an in-progress production restore or rollback partway through, leaving
+       maintenance mode stuck on and the job needing manual help to resume. */
     restoreCall:async(payload)=>{
       const u=await signedIn();const tok=await u.getIdToken();
-      let r;try{r=await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:JSON.stringify(payload)});}catch(e){throw new Error('No connection to the server.');}
-      let j={};try{j=await r.json();}catch(e){}
-      if(!r.ok)throw new Error(j.error||('The server refused (code '+r.status+').'));
-      return j;},
+      const delays=[2000,4000,8000,15000,25000,40000];
+      for(let attempt=0;;attempt++){
+        let r;try{r=await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:JSON.stringify(payload)});}catch(e){throw new Error('No connection to the server.');}
+        let j={},parseError=false;try{j=await r.json();}catch(e){parseError=true;}
+        if(r.ok)return j;
+        const transient=(r.status===503&&parseError)||(r.status===409&&/still finishing/i.test(j.error||''));
+        if(transient&&attempt<delays.length){await new Promise(res=>setTimeout(res,delays[attempt]));continue;}
+        throw new Error(j.error||('The server refused (code '+r.status+').'));
+      }},
     can:async()=>true,isOwner:async()=>false};
   const downloads={save:async x=>{const b=new Blob([x.data],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=x.filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}};
   window.addEventListener('plant-write-error',e=>{const t=document.getElementById('toast');const m=(e.detail&&e.detail.code==='permission-denied')?'This account is not allowed to save that. Ask the admin.':'A saved entry could not be sent to the server.';if(t){t.className='toast bad';t.textContent=m;t.hidden=false;setTimeout(()=>{t.hidden=true},8000);}else alert(m);});
