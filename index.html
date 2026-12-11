@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v194';
+const APP_V='plant-v195';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -6000,7 +6000,7 @@ async function prwConfirmAndGo(){
     let done=false;
     while(!done){const r=await S.user.restoreCall({action:'backup-tick',jobId:p.jobId,authToken:p.authToken});done=r.done;if(!done)prog('Taking an automatic emergency backup… '+r.progress+' records so far.');}
     prog('Maintenance mode is on. Restoring…');
-    const docs=prwFlatDocs(p.parsed,p.mode,p.sel);const BATCH=40;let restored=0,verified=0,mismatched=0,failed=0;
+    const docs=prwFlatDocs(p.parsed,p.mode,p.sel);const BATCH=15;let restored=0,verified=0,mismatched=0,failed=0;
     for(let i=0;i<docs.length;i+=BATCH){
       const payload={collections:{}};
       for(const [cid,d] of docs.slice(i,i+BATCH))(payload.collections[cid]=payload.collections[cid]||[]).push(d);
@@ -6016,7 +6016,7 @@ async function prwConfirmAndGo(){
         do{
           const lp=await S.user.restoreCall({action:'list-paths',collection:cid,pageToken});
           const toDel=(lp.paths||[]).filter(path=>!backupPaths.has(path));
-          for(let i=0;i<toDel.length;i+=40){const r=await S.user.restoreCall({action:'delete',jobId:p.jobId,authToken:p.authToken,paths:toDel.slice(i,i+40)});deleted=r.deleted;prog('Removing records absent from the backup… '+deleted+' removed so far.');}
+          for(let i=0;i<toDel.length;i+=15){const r=await S.user.restoreCall({action:'delete',jobId:p.jobId,authToken:p.authToken,paths:toDel.slice(i,i+15)});deleted=r.deleted;prog('Removing records absent from the backup… '+deleted+' removed so far.');}
           pageToken=lp.nextPageToken;
         }while(pageToken);
       }

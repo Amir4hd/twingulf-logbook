@@ -43,7 +43,15 @@
 const PROD_PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 
-const BATCH_LIMIT = 40;          // docs per write/delete tick -- keeps each request's outbound Firestore calls bounded
+// Docs per write/delete tick. Found via testing: Cloudflare Workers caps outbound subrequests per
+// invocation (free/Bundled plan), and putDoc makes TWO subrequests per doc (a write PATCH, then an
+// immediate read-back GET to verify) -- at the old value of 40 that's up to 80 subrequests, comfortably
+// over the limit, and every doc past it fails with "Too many subrequests by single Worker invocation"
+// (confirmed live during testing, as a growing count of failed writes). Delete only makes one subrequest
+// per path, so it has more headroom, but it shares this same constant for simplicity. 15 docs x 2
+// subrequests = 30, plus the handful the shared preamble uses (OAuth token exchange, admin check),
+// leaves a comfortable margin under the cap.
+const BATCH_LIMIT = 15;
 const PAGES_PER_TICK = 6;        // Firestore list pages per backup-tick / list-paths call
 const AUTH_TTL_MS = 2 * 3600e3;  // a confirmed job's authorization is good for 2 hours of (resumable) work
 const FAIL_LIMIT = 5;            // consecutive wrong recovery-password attempts allowed
