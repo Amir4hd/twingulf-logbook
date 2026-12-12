@@ -5875,6 +5875,9 @@ function paintMaintLock(){
     const pct=rp.total?Math.min(100,Math.round(100*(rp.restored||0)/rp.total)):null;
     body='<p class="muted small">'+esc(prwPhaseLabel(rp.phase))+(rp.total?' — '+(rp.restored||0)+' of '+rp.total+' records'+(pct!=null?' ('+pct+'%)':''):'')+(rp.deleted?' · '+rp.deleted+' removed':'')+'</p>'+
       '<p class="muted small">This continues automatically on the server even if every device is closed — you do not need to keep this page open.</p>';
+    if(!needsRecovery&&rp.lastError){
+      body+='<p class="muted small">Hit a temporary hiccup a moment ago and is retrying automatically on its own — no action needed.</p>';
+    }
   }
   if(needsRecovery){
     body+='<p style="color:var(--bad)">Automatic recovery paused after repeated errors'+(rp.lastError?': '+esc(rp.lastError):'')+'. The database is untouched and maintenance stays on until you choose what to do next.</p>'+

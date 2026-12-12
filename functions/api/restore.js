@@ -37,15 +37,23 @@
        lesser or different path, it's the SAME engine, which is what makes "closes the browser / loses
        internet / PC turns off" harmless: the cron keeps calling auto-tick once a minute regardless, and
        picks up from the job's own saved cursor every time.
-     - A transient failure (a timed-out Firestore call, a dropped connection) does not stop the job: the
-       job's progress fields are only ever saved AFTER a tick succeeds, so a failed tick simply leaves the
-       cursor where it was and the very next tick (either the wizard's own loop or the next cron minute)
-       retries the same spot. Only after AUTO_RETRY_LIMIT CONSECUTIVE failed ticks does the job stop
-       retrying on its own and move to phase 'needs-recovery' -- maintenance mode is deliberately left ON
-       at that point (the database is safer half-restored-and-paused than half-restored-and-still-being-
-       written-to by something that keeps failing), and the wizard shows a plain "this needs you" panel
-       with two choices: Resume (clears the failure count and lets auto-tick keep trying) or Roll back
-       (the existing, separately-resumable rollback-tick machinery, which the cron also now drives).
+     - A failed tick does not stop the job -- the job's progress fields are only ever saved AFTER a tick
+       succeeds, so a failure simply leaves the cursor where it was and the very next tick (the wizard's own
+       loop, or the next cron minute) retries the exact same spot. What happens next depends on WHAT failed
+       (classifyError, near the top of this file): a status Google itself reports as transient -- out of
+       quota, briefly overloaded, a timeout, a dropped connection -- backs the job off (1 min, 2, 4, 8...,
+       capped at BACKOFF_MAX_MS) rather than hammering it every single minute, and auto-tick keeps trying,
+       completely unattended, for as long as that keeps happening (see TEMP_ERROR_SAFETY_LIMIT for the
+       last-resort ceiling). Anything else -- a status that means something is actually wrong, or a status
+       Google has never been seen to return here -- counts toward AUTO_RETRY_LIMIT CONSECUTIVE failures,
+       and once that's reached the job stops retrying on its own and moves to phase 'needs-recovery' --
+       maintenance mode is deliberately left ON at that point (the database is safer half-restored-and-paused
+       than half-restored-and-still-being-written-to by something that keeps failing for a real reason), and
+       the wizard shows a plain "this needs you" panel with two choices: Resume (clears the failure count and
+       lets auto-tick keep trying) or Roll back (the existing, separately-resumable rollback-tick machinery,
+       which the cron also now drives). The actual Google error code/status/message behind any of this is
+       kept (sanitized -- never credentials, never the raw response) on the job itself and in a small
+       durable restoreErrorLog KV entry, both returned by the 'status' action, for troubleshooting.
      - Reopening the Logbook shows current progress to every signed-in user (not just the admin) because
        every tick also mirrors a small summary into config/restoreProgress, an ordinary Firestore doc read
        the same way config/maintenanceMode already is -- no admin-gated API call needed just to see "a
@@ -108,8 +116,18 @@ const EB_BATCH_SIZE = 25;        // emergency-backup (of the LIVE data) batch si
 const RB_BATCH_SIZE = 25;        // uploaded restore-source batch size -- same reasoning, see rbBatchAppend
 const UPLOAD_OPEN_TTL_SEC = 2 * 3600;   // an 'upload-start' session that's never finished auto-expires
 const UPLOAD_CLOSED_TTL_SEC = 6 * 3600; // a finished upload lives long enough to survive a slow review+confirm
-const AUTO_RETRY_LIMIT = 5;      // consecutive failed auto-ticks before a job stops retrying itself and
-                                  // asks a human (see "needs-recovery" in the file-level comment above)
+const AUTO_RETRY_LIMIT = 5;      // consecutive PERMANENT-classified failed ticks before a job stops
+                                  // retrying itself and asks a human (see "needs-recovery" above)
+// A genuinely temporary failure (Google's end is briefly overloaded or out of quota, a timeout, a dropped
+// connection) is handled completely differently from one that needs a human: instead of counting toward
+// AUTO_RETRY_LIMIT, it backs off -- 1 min, 2, 4, 8... capped at BACKOFF_MAX_MS -- and the Cron Worker's
+// otherwise-every-minute auto-tick simply no-ops (no Firestore calls at all, so it costs nothing) until
+// that backoff window passes, then tries the exact same spot again. TEMP_ERROR_SAFETY_LIMIT is a last-resort
+// ceiling in case something we classified as temporary turns out never to clear -- at the capped interval
+// that is roughly a day of continuous failure, which is itself evidence something needs a human look.
+const BACKOFF_BASE_MS = 60 * 1000;
+const BACKOFF_MAX_MS = 30 * 60 * 1000;
+const TEMP_ERROR_SAFETY_LIMIT = 50;
 
 const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
 // Every outbound call (Google OAuth, Firestore) goes through this instead of a bare fetch(), so a slow or
@@ -120,8 +138,93 @@ async function fx(label, url, opts) {
   try {
     return await fetch(url, { ...opts, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (e) {
-    throw new Error(label + ' timed out or failed: ' + ((e && e.message) || e));
+    const err = new Error(label + ' timed out or failed: ' + ((e && e.message) || e));
+    err.isTimeout = true; // a dropped connection / timeout is always treated as temporary -- see classifyError
+    throw err;
   }
+}
+
+// Keeps only a short, human-readable sentence -- never headers, never anything resembling a long opaque
+// token/key, even though Google's own error bodies don't normally contain one. Defense in depth: this is
+// the text that ends up persisted (job.lastErrorDetail, the restoreErrorLog) for troubleshooting, so it
+// must never be able to leak a credential even if some future upstream error ever echoed one back.
+function sanitizeErrMsg(s) {
+  s = String(s == null ? '' : s).slice(0, 400);
+  return s.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]');
+}
+// Builds a structured error from a non-ok Firestore response: label stays the short code (job.lastError,
+// unchanged shape from before) for backward compatibility; the Google-supplied code/status/message (just
+// three short fields, never the raw body or headers) ride along on the error object for classifyError and
+// the error log below.
+function makeGError(label, r, j) {
+  const g = (j && j.error) || {};
+  const err = new Error(label);
+  err.httpCode = r.status;
+  err.gcode = g.code || r.status;
+  err.gstatus = g.status || null;
+  err.gmessage = sanitizeErrMsg(g.message || '');
+  return err;
+}
+// Google/Firestore statuses that mean "this will very likely succeed again shortly" -- capacity, quota, or
+// timing on Google's end, nothing wrong with the request or the data itself. Anything NOT recognized here
+// is treated as needing a human (see classifyError) -- safer to under-trust an unfamiliar status than to
+// keep retrying something that is actually broken and will never clear on its own.
+const TEMP_GSTATUS = new Set(['RESOURCE_EXHAUSTED', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'ABORTED', 'INTERNAL', 'CANCELLED']);
+const TEMP_HTTP_CODES = new Set([429, 500, 502, 503, 504]);
+function classifyError(e) {
+  if (e && e.isLockContention) return 'lock'; // routine concurrent-caller contention, not a failure at all
+  if (e && e.isTimeout) return 'temporary';
+  const gstatus = e && e.gstatus;
+  if (gstatus && TEMP_GSTATUS.has(gstatus)) return 'temporary';
+  const httpCode = e && (e.httpCode || e.gcode);
+  if (httpCode && TEMP_HTTP_CODES.has(Number(httpCode))) return 'temporary';
+  return 'permanent'; // PERMISSION_DENIED, UNAUTHENTICATED, INVALID_ARGUMENT, NOT_FOUND, and anything unrecognized
+}
+// A short, capped, durable-across-jobs error history (separate from the job itself, which 'finish'/'cancel'
+// clear) purely so an admin can see what actually went wrong even after a job finishes or is cleaned up --
+// never more than 20 entries, never anything beyond the three sanitized Google fields plus which job/phase.
+async function appendErrorLog(env, entry) {
+  try {
+    const kv = env.RESTORE_KV;
+    const cur = (await kv.get('restoreErrorLog', { type: 'json' })) || [];
+    cur.push(entry);
+    while (cur.length > 20) cur.shift();
+    await kv.put('restoreErrorLog', JSON.stringify(cur));
+  } catch (e) { /* best-effort -- logging must never break the actual tick */ }
+}
+// Shared by runAutoTick's own catch AND the cron branch's token-exchange failure (which happens before a
+// job object would otherwise see it) -- one place that decides temporary-vs-permanent, updates the job's
+// backoff/retry-count fields accordingly, and records a sanitized entry for troubleshooting.
+async function recordTickFailure(env, job, e) {
+  const cls = classifyError(e);
+  if (cls === 'lock') return { class: 'lock' };
+  const detail = {
+    httpCode: (e && e.httpCode) || null,
+    gcode: (e && e.gcode) || null,
+    gstatus: (e && e.gstatus) || null,
+    gmessage: sanitizeErrMsg((e && (e.gmessage || e.message)) || String(e)),
+  };
+  job.lastErrorDetail = detail;
+  job.lastErrorClass = cls;
+  job.lastError = detail.gmessage || String((e && e.message) || e);
+  job.lastErrorAt = new Date().toISOString();
+  let escalated = false;
+  if (cls === 'temporary') {
+    job.tempErrorStreak = (job.tempErrorStreak || 0) + 1;
+    const delay = Math.min(BACKOFF_BASE_MS * Math.pow(2, job.tempErrorStreak - 1), BACKOFF_MAX_MS);
+    job.nextRetryAt = Date.now() + delay;
+    if (job.tempErrorStreak >= TEMP_ERROR_SAFETY_LIMIT) {
+      job.phaseBeforeRecovery = job.phase; job.phase = 'needs-recovery'; escalated = true;
+    }
+  } else {
+    job.tempErrorStreak = 0; job.nextRetryAt = 0;
+    job.consecutiveErrors = (job.consecutiveErrors || 0) + 1;
+    if (job.consecutiveErrors >= AUTO_RETRY_LIMIT) {
+      job.phaseBeforeRecovery = job.phase; job.phase = 'needs-recovery'; escalated = true;
+    }
+  }
+  await appendErrorLog(env, { at: job.lastErrorAt, jobId: job.id, kind: job.kind, phase: job.phaseBeforeRecovery || job.phase, class: cls, detail, escalated });
+  return { class: cls, escalated, detail };
 }
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const b64uText = (s) => b64u(new TextEncoder().encode(s));
@@ -183,8 +286,19 @@ async function accessToken(env, sa) {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + head + '.' + claim + '.' + b64u(sig)
   });
-  const j = await r.json();
-  if (!r.ok || !j.access_token) throw new Error('token');
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) {
+    // Google's OAuth2 token endpoint uses a different error shape ({error, error_description}) than
+    // Firestore's ({error:{code,status,message}}) -- map the handful of error codes that mean "this key
+    // itself is bad" (never going to succeed by retrying) to PERMISSION_DENIED; anything else (rate
+    // limiting, a transient 5xx from Google's token service) is left unclassified-temporary by default.
+    const badKey = j.error === 'invalid_grant' || j.error === 'invalid_client' || j.error === 'unauthorized_client';
+    const err = new Error('oauth token exchange failed');
+    err.httpCode = r.status;
+    err.gstatus = badKey ? 'PERMISSION_DENIED' : (r.status >= 500 ? 'UNAVAILABLE' : null);
+    err.gmessage = sanitizeErrMsg(j.error_description || j.error || '');
+    throw err;
+  }
   const entry = { token: j.access_token, expiry: now + (Number(j.expires_in) || 3600) };
   tokenCache.set(cacheKey, entry);
   if (env && env.RESTORE_KV) { try { await env.RESTORE_KV.put('oauthTok:' + cacheKey, JSON.stringify(entry), { expirationTtl: Math.max(60, entry.expiry - now) }); } catch (e) { /* best-effort */ } }
@@ -234,7 +348,7 @@ async function putDoc(tok, doc, targetProj) {
   const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + rest;
   const sentFields = doc.fields || {};
   const r = await fx('write doc', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: sentFields }) });
-  if (!r.ok) throw new Error(rest);
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw makeGError(rest, r, j); }
   try {
     const vr = await fx('verify doc', url, { headers: { Authorization: 'Bearer ' + tok } });
     const vj = await vr.json();
@@ -245,19 +359,20 @@ async function putDoc(tok, doc, targetProj) {
 async function getDoc(tok, path, targetProj) {
   const r = await fx('read doc', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { headers: { Authorization: 'Bearer ' + tok } });
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error('read:' + path);
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw makeGError('read:' + path, r, j); }
   return r.json();
 }
 async function deleteDoc(tok, path, targetProj) {
   const r = await fx('delete doc', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + path, { method: 'DELETE', headers: { Authorization: 'Bearer ' + tok } });
-  if (!r.ok && r.status !== 404) throw new Error('delete:' + path);
+  if (!r.ok && r.status !== 404) { const j = await r.json().catch(() => ({})); throw makeGError('delete:' + path, r, j); }
 }
 async function listOnePage(tok, targetProj, collectionId, pageToken) {
   const u = new URL('https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/' + encodeURIComponent(collectionId));
   u.searchParams.set('pageSize', '300');
   if (pageToken) u.searchParams.set('pageToken', pageToken);
   const r = await fx('list page:' + collectionId, u.toString(), { headers: { Authorization: 'Bearer ' + tok } });
-  const j = await r.json(); if (!r.ok) throw new Error('list:' + collectionId);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw makeGError('list:' + collectionId, r, j);
   return { documents: j.documents || [], nextPageToken: j.nextPageToken || null };
 }
 function toFs(x) {
@@ -354,7 +469,9 @@ const LOCK_MS = 120000;
 // round trip, which is enough for a single-admin tool like this.
 async function acquireLock(env, job) {
   if (job.lockedUntil && Date.now() < job.lockedUntil) {
-    throw httpError(409, 'Another step of this restore is still finishing. Wait a few seconds and try again.');
+    const e = httpError(409, 'Another step of this restore is still finishing. Wait a few seconds and try again.');
+    e.isLockContention = true; // routine concurrent-caller overlap, not a real failure -- see classifyError
+    throw e;
   }
   const lockToken = crypto.randomUUID();
   job.lockToken = lockToken;
@@ -501,7 +618,7 @@ async function tickBackup(env, tok, targetProj, job) {
     const ids = []; let pt;
     do {
       const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
-      const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken;
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw makeGError('listCollectionIds', r, j); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken;
     } while (pt);
     job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
   }
@@ -633,7 +750,13 @@ async function tickRollback(env, tok, targetProj, job) {
 async function runAutoTick(env, tok, targetProj, job) {
   if (!job) return { idle: true };
   if (job.phase === 'done' || job.phase === 'needs-recovery') return { idle: true, phase: job.phase };
-  const lockToken = await acquireLock(env, job);
+  // Backing off from a temporary failure: no-op, no Firestore calls at all, until the window passes -- see
+  // the BACKOFF_* comment above. The Cron Worker still calls every minute; most of those calls now cost
+  // nothing while a backoff is in effect.
+  if (job.nextRetryAt && Date.now() < job.nextRetryAt) return { idle: true, phase: job.phase, backoffUntil: job.nextRetryAt };
+  let lockToken;
+  try { lockToken = await acquireLock(env, job); }
+  catch (e) { return { idle: true, lockBusy: true }; } // another caller is mid-tick right now; routine, nothing to record
   let result;
   try {
     if (job.kind === 'rollback') result = await tickRollback(env, tok, targetProj, job);
@@ -641,22 +764,15 @@ async function runAutoTick(env, tok, targetProj, job) {
     else if (job.phase === 'running') result = await tickWrite(env, tok, targetProj, job);
     else if (job.phase === 'deleting') result = await tickDeleteOrphans(env, tok, targetProj, job);
     else result = { done: true };
-    job.consecutiveErrors = 0; job.lastError = null;
+    job.consecutiveErrors = 0; job.tempErrorStreak = 0; job.nextRetryAt = 0;
+    job.lastError = null; job.lastErrorDetail = null; job.lastErrorClass = null;
   } catch (e) {
-    job.consecutiveErrors = (job.consecutiveErrors || 0) + 1;
-    job.lastError = String((e && e.message) || e);
-    job.lastErrorAt = new Date().toISOString();
-    let escalated = false;
-    if (job.consecutiveErrors >= AUTO_RETRY_LIMIT) {
-      job.phaseBeforeRecovery = job.phase;
-      job.phase = 'needs-recovery'; // maintenance mode is deliberately left ON -- see file-level comment
-      escalated = true;
-    }
+    const outcome = await recordTickFailure(env, job, e);
     if (!(await stillHoldsLock(env, lockToken))) return { error: 'superseded' };
     job.lockedUntil = 0; job.lockToken = null;
     await saveJob(env, job);
     await mirrorProgress(tok, targetProj, job);
-    return { error: job.lastError, consecutiveErrors: job.consecutiveErrors, escalated };
+    return { error: job.lastError, class: outcome.class, consecutiveErrors: job.consecutiveErrors, tempErrorStreak: job.tempErrorStreak, escalated: !!outcome.escalated, nextRetryAt: job.nextRetryAt || null };
   }
   if (!(await stillHoldsLock(env, lockToken))) return { error: 'superseded' };
   job.lockedUntil = 0; job.lockToken = null;
@@ -683,15 +799,25 @@ export async function onRequestPost({ request, env }) {
     if (env.RESTORE_AUTOMATION_TOKEN && given && given === env.RESTORE_AUTOMATION_TOKEN) {
       try {
         const targetProj = targetProject(env);
-        let tok;
-        if (usingTestProject(env)) {
-          const testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT);
-          tok = await accessToken(env, testSa);
-        } else {
-          const prodSa = readSA(env.FIREBASE_SERVICE_ACCOUNT);
-          tok = await accessToken(env, prodSa);
-        }
         const job = await loadJob(env);
+        if (!job) return json(200, { idle: true });
+        if (job.phase === 'done' || job.phase === 'needs-recovery') return json(200, { idle: true, phase: job.phase });
+        // Same backoff gate as runAutoTick, checked here too so a pending backoff skips even minting an
+        // OAuth token -- the cheapest possible no-op for the common "still waiting it out" case.
+        if (job.nextRetryAt && Date.now() < job.nextRetryAt) return json(200, { idle: true, phase: job.phase, backoffUntil: job.nextRetryAt });
+        let tok;
+        try {
+          if (usingTestProject(env)) tok = await accessToken(env, readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT));
+          else tok = await accessToken(env, readSA(env.FIREBASE_SERVICE_ACCOUNT));
+        } catch (e) {
+          // The token exchange itself failed -- route it through the same classifier/backoff machinery as
+          // any other tick failure, rather than silently dropping it (the old behavior: this returned a
+          // bare 500 with no job state touched at all, so a bad/rate-limited token exchange retried blindly
+          // every single minute with zero visibility and zero backoff).
+          const outcome = await recordTickFailure(env, job, e);
+          await saveJob(env, job);
+          return json(200, { error: job.lastError, class: outcome.class, escalated: !!outcome.escalated, nextRetryAt: job.nextRetryAt || null });
+        }
         const result = await runAutoTick(env, tok, targetProj, job);
         return json(200, result);
       } catch (e) { return json(500, { error: (e && e.message) || 'Server error.' }); }
@@ -846,9 +972,13 @@ export async function onRequestPost({ request, env }) {
 
     if (action === 'status') {
       const job = await loadJob(env);
-      if (!job) return json(200, { job: null });
+      // Durable across jobs (not cleared by finish/cancel) purely so an admin can see what actually went
+      // wrong even after a job finishes or is cleaned up -- see appendErrorLog.
+      let errorLog = [];
+      try { errorLog = (await kv.get('restoreErrorLog', { type: 'json' })) || []; } catch (e) { /* best-effort */ }
+      if (!job) return json(200, { job: null, errorLog });
       const { authToken, ...safe } = job; // eslint-disable-line no-unused-vars
-      return json(200, { job: safe });
+      return json(200, { job: safe, errorLog });
     }
 
     // Kept for backward compatibility / a manual "do this one step now" nudge from the wizard while it's
@@ -892,7 +1022,8 @@ export async function onRequestPost({ request, env }) {
       if (job.phase !== 'needs-recovery') return json(409, { error: 'This job is not waiting for recovery.' });
       job.phase = job.phaseBeforeRecovery || 'running';
       job.phaseBeforeRecovery = null;
-      job.consecutiveErrors = 0; job.lastError = null;
+      job.consecutiveErrors = 0; job.tempErrorStreak = 0; job.nextRetryAt = 0;
+      job.lastError = null; job.lastErrorDetail = null; job.lastErrorClass = null;
       await saveJob(env, job);
       await mirrorProgress(tok, targetProj, job);
       return json(200, { ok: true, phase: job.phase });
