@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v196';
+const APP_V='plant-v197';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5942,9 +5942,16 @@ function prwRenderStep(){
       p.step=3;prwRenderStep();
     };
   }else if(p.step===3){
-    b.innerHTML='<p class="muted small">Step 3 of 3 — confirm your identity, review, and restore.</p>'+
+    // Only the admin password is asked here -- it's checked immediately below, before the (potentially
+    // long) diff review runs. The Master Recovery Password is deliberately NOT collected until the very
+    // last moment, right next to the final "Restore" button below (see prwReview's diff rendering):
+    // asking for it this early meant a wrong master password wasn't actually caught until after the whole
+    // diff review had already run (the server only checks it in the 'confirm' action, called at the very
+    // end) -- so a typo here would only surface after a long wait for no reason. Neither 'diff' nor
+    // 'list-paths' (used during review) need the master password at all, so there's no need to collect it
+    // before them.
+    b.innerHTML='<p class="muted small">Step 3 of 3 — confirm your identity, then review before restoring.</p>'+
       '<label class="l">Admin password<input type="password" id="prwAdminPw" autocomplete="current-password"></label>'+
-      '<label class="l">Master Recovery Password<input type="password" id="prwRecPw" autocomplete="off"></label>'+
       '<div class="row" style="margin-top:10px"><button type="button" class="btn" id="prwBack3">Back</button><button type="button" class="btn pri big" id="prwReview">Review changes</button></div>'+
       '<div id="prwDiff" style="margin-top:14px"></div>';
     $('#prwBack3').onclick=()=>{p.step=2;prwRenderStep();};
@@ -5953,9 +5960,9 @@ function prwRenderStep(){
 }
 async function prwReview(){
   const p=S.prw,dEl=$('#prwDiff'),btn=$('#prwReview');
-  const adminPw=$('#prwAdminPw').value,recPw=$('#prwRecPw').value;
-  if(!adminPw||!recPw){toast('Both passwords are required.',true);return;}
-  p.adminPw=adminPw;p.recPw=recPw;
+  const adminPw=$('#prwAdminPw').value;
+  if(!adminPw){toast('Admin password is required.',true);return;}
+  p.adminPw=adminPw;
   btn.disabled=true;p.busy=true;dEl.innerHTML='Checking your admin password…';
   try{await S.user.reauthPassword(adminPw);}catch(e){dEl.innerHTML='<span style="color:var(--bad)">'+esc(e.message)+'</span>';btn.disabled=false;p.busy=false;return;}
   const docs=prwFlatDocs(p.parsed,p.mode,p.sel);
@@ -5981,8 +5988,16 @@ async function prwReview(){
   }
   p.diff={added,changed,unchanged,removed};
   dEl.innerHTML='<div class="status" style="margin-bottom:10px">Added <b>'+added+'</b> · Changed <b>'+changed+'</b> · Unchanged <b>'+unchanged+'</b>'+(p.mode==='full'?' · Will remove <b>'+removed+'</b>':'')+'</div>'+
+    // Asked here, right next to the final commit, so a wrong Master Recovery Password is caught the
+    // instant Restore is clicked -- not after the diff review you just waited through.
+    '<label class="l">Master Recovery Password<input type="password" id="prwRecPw" autocomplete="off"></label>'+
     '<button type="button" class="btn pri big" id="prwGo" style="border-color:var(--bad);background:var(--bad)">Restore</button>';
-  $('#prwGo').onclick=()=>prwConfirmAndGo();
+  $('#prwGo').onclick=()=>{
+    const recPw=$('#prwRecPw').value;
+    if(!recPw){toast('Master Recovery Password is required.',true);return;}
+    p.recPw=recPw;
+    prwConfirmAndGo();
+  };
   btn.disabled=false;p.busy=false;
 }
 async function prwConfirmAndGo(){
@@ -5991,9 +6006,12 @@ async function prwConfirmAndGo(){
   const warn=p.mode==='full'?(' This will also permanently remove '+p.diff.removed+' live record(s) not in the backup.'):'';
   if(!await ask({title:'Overwrite the real production database?',msg:'This writes '+n+' record(s) into the live Twin Gulf Logbook, after taking an automatic emergency backup first.'+warn+' This cannot be undone except by rolling back that emergency backup.',ok:'Yes, overwrite production'}))return;
   const b=$('#prwBody');p.busy=true;
-  b.innerHTML='<p id="prwProg">Starting…</p>';
+  b.innerHTML='<p id="prwProg">Checking the Master Recovery Password…</p>';
   const prog=t=>{const el=$('#prwProg');if(el)el.textContent=t;};
   try{
+    // This is the FIRST thing that happens after clicking Restore -- the master password is verified here,
+    // before anything else (no emergency backup, no maintenance mode) is touched. A wrong password fails
+    // immediately and nothing has changed yet.
     const conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel}});
     p.jobId=conf.jobId;p.authToken=conf.authToken;
     prog('Taking an automatic emergency backup of the live data…');
