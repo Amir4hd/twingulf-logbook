@@ -1,0 +1,20 @@
+name = "twingulf-logbook-restore-driver"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Ticks every minute (the minimum Cron Trigger granularity Cloudflare allows), always -- unlike
+# drive-backup-worker's nightly window, a stalled restore or rollback needs to keep being nudged forward
+# at any hour, since maintenance mode is on and blocking normal use of the Logbook for the whole time it's
+# active. A tick costs nothing when there's no restore job in progress (runAutoTick in restore.js returns
+# immediately for phase 'done'/'needs-recovery'/no job at all) -- see restore.js's file-level comment for
+# the full design.
+[triggers]
+crons = ["*/1 * * * *"]
+
+# Secrets needed (wrangler secret put NAME, or dashboard: this Worker -> Settings -> Variables and Secrets):
+#   RESTORE_AUTOMATION_TOKEN -- MUST be the exact same value as the Cloudflare Pages secret of the same
+#                               name on the twingulf-logbook project (functions/api/restore.js checks for
+#                               an exact match). Any long random string; generate one with, e.g.:
+#                                 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+#                               and set it in BOTH places with the same value.
+# Never put the secret VALUE in this file or anywhere else in the repo.

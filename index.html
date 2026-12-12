@@ -5857,16 +5857,48 @@ function paintDriveBackup(){
   el.innerHTML=rows.join('<br>');
 }
 /* Full-screen lock shown on every device except the one actively driving a Production Restore (which has
-   its own wizard overlay open instead). Nothing to configure -- purely driven by config/maintenanceMode,
-   which only the restore wizard's server side ever sets, and only for as long as a restore is running. */
+   its own wizard overlay open instead). Nothing to configure -- purely driven by config/maintenanceMode
+   and config/restoreProgress, two ordinary Firestore docs that only the restore wizard's server side ever
+   writes, kept current by the server-side engine itself (functions/api/restore.js) whether or not anyone
+   has the wizard open -- so reopening the Logbook on ANY device, at ANY point during a restore, shows
+   current progress automatically, not just a static "please wait". A restore stuck in 'needs-recovery'
+   (the server gave up retrying on its own -- see restore.js) additionally gets Resume/Roll back buttons
+   here for the admin, so recovering doesn't require reopening the whole wizard from step 1. */
 function paintMaintLock(){
   const on=!!(S.maint&&S.maint.on)&&!(S.prw);
   let el=$('#maintLock');
   if(!on){if(el)el.remove();return;}
-  if(el)return;
-  el=document.createElement('div');el.id='maintLock';el.className='ovl';el.style.zIndex=99998;
-  el.innerHTML='<div class="dlg" role="alertdialog" aria-modal="true"><h2>Logbook is under maintenance</h2><p>An administrator is restoring the database. This should only take a few minutes — try again shortly.</p></div>';
-  document.body.appendChild(el);
+  const rp=S.restoreProgress;
+  const needsRecovery=!!(rp&&rp.needsRecovery);
+  let body='<p>An administrator is restoring the database. This should only take a few minutes — try again shortly.</p>';
+  if(rp&&rp.active){
+    const pct=rp.total?Math.min(100,Math.round(100*(rp.restored||0)/rp.total)):null;
+    body='<p class="muted small">'+esc(prwPhaseLabel(rp.phase))+(rp.total?' — '+(rp.restored||0)+' of '+rp.total+' records'+(pct!=null?' ('+pct+'%)':''):'')+(rp.deleted?' · '+rp.deleted+' removed':'')+'</p>'+
+      '<p class="muted small">This continues automatically on the server even if every device is closed — you do not need to keep this page open.</p>';
+  }
+  if(needsRecovery){
+    body+='<p style="color:var(--bad)">Automatic recovery paused after repeated errors'+(rp.lastError?': '+esc(rp.lastError):'')+'. The database is untouched and maintenance stays on until you choose what to do next.</p>'+
+      (adminEff()?'<div class="row" style="margin-top:10px;justify-content:center"><button type="button" class="btn pri big" id="mlResume">Resume automatic recovery</button><button type="button" class="btn" id="mlRollback">Roll back…</button></div>':'<p class="muted small">Ask the admin to resume or roll back.</p>');
+  }
+  if(el){ if(el.dataset.needsRecovery===String(needsRecovery)&&el.dataset.phase===String(rp&&rp.phase)&&el.dataset.restored===String(rp&&rp.restored))return; }
+  else { el=document.createElement('div');el.id='maintLock';el.className='ovl';el.style.zIndex=99998;document.body.appendChild(el); }
+  el.dataset.needsRecovery=String(needsRecovery);el.dataset.phase=String(rp&&rp.phase);el.dataset.restored=String(rp&&rp.restored);
+  el.innerHTML='<div class="dlg" role="alertdialog" aria-modal="true"><h2>Logbook is under maintenance</h2>'+body+'</div>';
+  if(needsRecovery&&adminEff()){
+    const rb=$('#mlResume');if(rb)rb.onclick=()=>mlResume();
+    const rl=$('#mlRollback');if(rl)rl.onclick=()=>prwRollback();
+  }
+}
+function prwPhaseLabel(phase){
+  return {backup:'Taking an automatic emergency backup of the live data…',running:'Restoring records…',deleting:'Removing records absent from the backup…',done:'Finishing up…'}[phase]||'Working…';
+}
+async function mlResume(){
+  const adminPw=prompt('Admin password:');if(!adminPw)return;
+  try{
+    await S.user.reauthPassword(adminPw);
+    await S.user.restoreCall({action:'resume'});
+    toast('Resuming automatic recovery…');
+  }catch(e){toast(e.message,true);}
 }
 /* ---------- Production Restore wizard: three screens the admin sees (select backup -> restoration type ->
    confirm/review/restore), everything else (emergency backup, maintenance mode, the restore itself,
@@ -5929,15 +5961,19 @@ function prwRenderStep(){
   }else if(p.step===2){
     const cols=prwCollectionList(p.parsed);
     b.innerHTML='<p class="muted small">Step 2 of 3 — choose what to restore.</p>'+
-      '<label class="l" style="display:flex;gap:10px;align-items:center;flex-direction:row"><input type="radio" name="prwMode" value="full" checked style="width:20px;height:20px"> <span><b>Full restore</b> — writes every record in the backup, and removes anything live that is not in it.</span></label>'+
+      '<label class="l" style="display:flex;gap:10px;align-items:center;flex-direction:row"><input type="radio" name="prwMode" value="full" checked style="width:20px;height:20px"> <span><b>Full restore</b> — writes every record in the backup.</span></label>'+
       '<label class="l" style="display:flex;gap:10px;align-items:center;flex-direction:row;margin-top:8px"><input type="radio" name="prwMode" value="selective" style="width:20px;height:20px"> <span><b>Selective restore</b> — only the collections you pick below. Nothing else is ever touched or deleted.</span></label>'+
       '<div id="prwSelBox" style="display:none;margin:10px 0 0 30px">'+cols.map(c=>'<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" class="prwSelC" value="'+esc(c)+'"> '+esc(c)+'</label>').join('')+'</div>'+
+      '<label class="l" id="prwDelOrphBox" style="display:flex;gap:10px;align-items:flex-start;flex-direction:row;margin-top:14px"><input type="checkbox" id="prwDelOrph" style="width:20px;height:20px;margin-top:2px"> <span><b>Also delete records absent from the backup</b> — off by default. Only applies to a full restore; leave this off to just write the backup values and touch nothing else.</span></label>'+
       '<div class="row" style="margin-top:14px"><button type="button" class="btn" id="prwBack2">Back</button><button type="button" class="btn pri big" id="prwNext2">Next</button></div>';
-    $$('input[name="prwMode"]').forEach(r=>r.onchange=()=>{$('#prwSelBox').style.display=r.value==='selective'&&r.checked?'block':(document.querySelector('input[name="prwMode"]:checked').value==='selective'?'block':'none');});
+    const syncMode=()=>{const sel=document.querySelector('input[name="prwMode"]:checked').value==='selective';$('#prwSelBox').style.display=sel?'block':'none';$('#prwDelOrphBox').style.display=sel?'none':'flex';if(sel)$('#prwDelOrph').checked=false;};
+    $$('input[name="prwMode"]').forEach(r=>r.onchange=syncMode);
+    syncMode();
     $('#prwBack2').onclick=()=>{p.step=1;prwRenderStep();};
     $('#prwNext2').onclick=()=>{
       p.mode=document.querySelector('input[name="prwMode"]:checked').value;
       p.sel=$$('.prwSelC').filter(x=>x.checked).map(x=>x.value);
+      p.deleteOrphans=p.mode==='full'&&!!$('#prwDelOrph').checked;
       if(p.mode==='selective'&&!p.sel.length){toast('Pick at least one collection.',true);return;}
       p.step=3;prwRenderStep();
     };
@@ -6013,57 +6049,104 @@ function prwRenderDiffStep(errMsg){
 async function prwConfirmAndGo(){
   const p=S.prw;
   const n=prwFlatDocs(p.parsed,p.mode,p.sel).length;
-  const warn=p.mode==='full'?(' This will also permanently remove '+p.diff.removed+' live record(s) not in the backup.'):'';
-  if(!await ask({title:'Overwrite the real production database?',msg:'This writes '+n+' record(s) into the live Twin Gulf Logbook, after taking an automatic emergency backup first.'+warn+' This cannot be undone except by rolling back that emergency backup.',ok:'Yes, overwrite production'}))return;
+  const warn=p.deleteOrphans?(' This will also permanently remove '+p.diff.removed+' live record(s) not in the backup.'):'';
+  if(!await ask({title:'Overwrite the real production database?',msg:'This writes '+n+' record(s) into the live Twin Gulf Logbook, after taking an automatic emergency backup first.'+warn+' Once started, this continues on the server even if you close this page — this cannot be undone except by rolling back that emergency backup.',ok:'Yes, overwrite production'}))return;
   p.busy=true;
-  // The master password is checked here, on its own, BEFORE anything else happens (no emergency backup,
-  // no maintenance mode yet). If it's wrong, go back to the diff screen with the server's own message
-  // (which names how many attempts are left) and let it be retyped -- not a full wizard reset. Once this
-  // succeeds, a real job exists server-side and the heavier full-failure handling below takes over, since
-  // from this point on maintenance mode may genuinely be on and need help resuming.
-  let conf;
-  try{ conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel}}); }
-  catch(e){ p.busy=false; prwRenderDiffStep(e.message); return; }
   const b=$('#prwBody');
-  b.innerHTML='<p id="prwProg">Starting…</p>';
+  b.innerHTML='<p id="prwProg">Uploading backup to the server…</p>';
   const prog=t=>{const el=$('#prwProg');if(el)el.textContent=t;};
   try{
-    p.jobId=conf.jobId;p.authToken=conf.authToken;
-    prog('Taking an automatic emergency backup of the live data…');
-    let done=false;
-    while(!done){const r=await S.user.restoreCall({action:'backup-tick',jobId:p.jobId,authToken:p.authToken});done=r.done;if(!done)prog('Taking an automatic emergency backup… '+r.progress+' records so far.');}
-    prog('Maintenance mode is on. Restoring…');
-    const docs=prwFlatDocs(p.parsed,p.mode,p.sel);const BATCH=15;let restored=0,verified=0,mismatched=0,failed=0;
+    // The backup file's contents go to the server FIRST, before the Master Recovery Password is even
+    // checked -- once that succeeds and 'confirm' creates the job, the job never again depends on this
+    // browser tab for document content: the server (and, behind it, the Cron Worker) can drive the whole
+    // rest of the restore on its own. See functions/api/restore.js's file-level comment for why.
+    const docs=prwFlatDocs(p.parsed,p.mode,p.sel);
+    const up=await S.user.restoreCall({action:'upload-start'});
+    const uploadId=up.uploadId;const BATCH=40;let uploaded=0;
     for(let i=0;i<docs.length;i+=BATCH){
-      const payload={collections:{}};
-      for(const [cid,d] of docs.slice(i,i+BATCH))(payload.collections[cid]=payload.collections[cid]||[]).push(d);
-      const r=await S.user.restoreCall(Object.assign({action:'write',jobId:p.jobId,authToken:p.authToken},payload));
-      restored=r.restored;verified=r.verified;mismatched=r.mismatched;failed=r.failed;
-      prog('Restoring… '+restored+' of '+docs.length+' records written, '+verified+' verified so far.');
-    }
-    let deleted=0;
-    if(p.mode==='full'){
-      const backupPaths=new Set(docs.map(([cid,d])=>{try{return d.name.replace(/^.*\/documents\//,'');}catch(e){return null;}}));
-      for(const cid of prwCollectionList(p.parsed)){
-        let pageToken;
-        do{
-          const lp=await S.user.restoreCall({action:'list-paths',collection:cid,pageToken});
-          const toDel=(lp.paths||[]).filter(path=>!backupPaths.has(path));
-          for(let i=0;i<toDel.length;i+=15){const r=await S.user.restoreCall({action:'delete',jobId:p.jobId,authToken:p.authToken,paths:toDel.slice(i,i+15)});deleted=r.deleted;prog('Removing records absent from the backup… '+deleted+' removed so far.');}
-          pageToken=lp.nextPageToken;
-        }while(pageToken);
+      const byCol={};
+      for(const [cid,d] of docs.slice(i,i+BATCH))(byCol[cid]=byCol[cid]||[]).push(d);
+      for(const cid of Object.keys(byCol)){
+        await S.user.restoreCall({action:'upload-chunk',uploadId,collectionId:cid,docs:byCol[cid]});
       }
+      uploaded=Math.min(i+BATCH,docs.length);
+      prog('Uploading backup to the server… '+uploaded+' of '+docs.length);
     }
-    prog('Verifying and turning maintenance mode back off…');
-    const fin=await S.user.restoreCall({action:'finish',jobId:p.jobId,authToken:p.authToken});
-    const ok=fin.mismatched===0&&fin.failed===0;
+    await S.user.restoreCall({action:'upload-finish',uploadId});
+
+    // The master password is checked here, on its own, right after the upload. If it's wrong, go back to
+    // the diff screen with the server's own message (which names how many attempts are left) and let it
+    // be retyped -- not a full wizard reset or re-upload. Once this succeeds, a real job exists
+    // server-side and the heavier failure handling below takes over, since from this point on maintenance
+    // mode may genuinely be on and need help resuming.
+    let conf;
+    try{ conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel},uploadId,deleteOrphans:!!p.deleteOrphans}); }
+    catch(e){ p.busy=false; prwRenderDiffStep(e.message); return; }
+    p.jobId=conf.jobId;p.authToken=conf.authToken;p.jobTotal=conf.total||n;
+    prog('Maintenance mode is on. The server is now driving the rest of this automatically — you may close this window at any point from here on.');
+    await prwDriveLoop(p,b,prog);
+  }catch(e){
+    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…", the maintenance screen\'s recovery buttons, or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
+    $('#prwDone2').onclick=prwClose;
+    p.busy=false;
+  }
+}
+// Drives (and shows live progress for) a job that already exists server-side -- called once right after
+// 'confirm' succeeds, and again from the needs-recovery panel's "Try again now" button after 'resume'.
+// This loop is purely a WINDOW onto work the server (and, if this tab closes, the restore-driver-worker
+// Cron Worker behind it) is doing on its own: nothing here is required for the restore to keep going,
+// only for THIS tab to keep showing its progress. See auto-tick's comment in functions/api/restore.js.
+async function prwDriveLoop(p,b,prog){
+  p.busy=true;
+  const sleep=(ms)=>new Promise((res)=>setTimeout(res,ms));
+  let consecutiveLoopErrors=0,finalJob=null;
+  try{
+    while(true){
+      let r;
+      try{ r=await S.user.restoreCall({action:'auto-tick',jobId:p.jobId,authToken:p.authToken}); consecutiveLoopErrors=0; }
+      catch(e){
+        consecutiveLoopErrors++;
+        if(consecutiveLoopErrors>=4){
+          b.innerHTML='<p class="muted small">Lost touch with the server ('+esc(e.message)+'), but the restore keeps going on its own — reopen this wizard, or just reopen the Logbook, to see progress.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone3">Close</button></div>';
+          $('#prwDone3').onclick=prwClose;p.busy=false;return;
+        }
+        await sleep(2000); continue;
+      }
+      // Progress text for whichever phase this tick's result reflects. auto-tick's own result only ever
+      // describes the one phase it just advanced (backup / write / delete-orphans), never the whole job.
+      if(typeof r.restored==='number')prog('Restoring… '+r.restored+' of '+(p.jobTotal||'?')+' records written'+(typeof r.verified==='number'?(', '+r.verified+' verified'):'')+' so far.');
+      else if(typeof r.deleted==='number')prog('Removing records absent from the backup… '+r.deleted+' removed so far.');
+      else if(typeof r.progress==='number')prog('Taking an automatic emergency backup… '+r.progress+' records so far.');
+
+      // The job's own phase (via 'status') is the one source of truth for whether the WHOLE restore is
+      // finished, stuck, or just moved on to its next phase -- auto-tick's result alone can't tell that.
+      const st=await S.user.restoreCall({action:'status'});
+      if(!st.job){finalJob=null;break;}
+      if(st.job.phase==='done'){finalJob=st.job;break;}
+      if(st.job.phase==='needs-recovery'){
+        b.innerHTML='<p style="color:var(--bad)">Automatic recovery paused after repeated errors: '+esc(st.job.lastError||'unknown error')+'</p><p class="muted small">The database is untouched since the last confirmed batch and maintenance mode stays on. Try again now, or close this wizard and use the maintenance screen\'s Resume / Roll back buttons later.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwResumeNow">Try again now</button><button type="button" class="btn" id="prwDone4">Close</button></div>';
+        $('#prwDone4').onclick=prwClose;
+        $('#prwResumeNow').onclick=async()=>{
+          try{ await S.user.restoreCall({action:'resume',jobId:p.jobId}); }
+          catch(e){ toast(e.message,true); return; }
+          b.innerHTML='<p id="prwProg">Resuming…</p>';
+          await prwDriveLoop(p,b,(t)=>{const el=$('#prwProg');if(el)el.textContent=t;});
+        };
+        p.busy=false;return;
+      }
+      await sleep(500); // brief pause between ticks -- keeps this tab's own polling from hammering the API
+    }
+    const fin=finalJob||{restored:0,verified:0,mismatched:[],failed:[],deleted:0};
+    const mismatched=Array.isArray(fin.mismatched)?fin.mismatched.length:(fin.mismatched||0);
+    const failed=Array.isArray(fin.failed)?fin.failed.length:(fin.failed||0);
+    const ok=!mismatched&&!failed;
     b.innerHTML='<p style="font-weight:600;color:'+(ok?'var(--ok)':'var(--bad)')+'">'+(ok?'✓ Restore complete and fully verified.':'Restore finished with some issues.')+'</p>'+
-      '<p class="muted small">Restored '+fin.restored+' · Verified '+fin.verified+(fin.mismatched?' · '+fin.mismatched+' did not match after being read back':'')+(fin.failed?' · '+fin.failed+' failed':'')+(fin.deleted?' · Removed '+fin.deleted:'')+'.</p>'+
+      '<p class="muted small">Restored '+(fin.restored||0)+' · Verified '+(fin.verified||0)+(mismatched?' · '+mismatched+' did not match after being read back':'')+(failed?' · '+failed+' failed':'')+(fin.deleted?' · Removed '+fin.deleted:'')+'.</p>'+
       '<div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone">Close</button></div>';
     $('#prwDone').onclick=prwClose;
     toast(ok?'Production restore complete.':'Production restore finished with issues — see the summary.',!ok);
   }catch(e){
-    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…" or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
+    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…", the maintenance screen\'s recovery buttons, or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
     $('#prwDone2').onclick=prwClose;
   }
   p.busy=false;
@@ -6826,6 +6909,7 @@ async function boot(){
   },e=>toast(dbErr(e),true));
   S.db.doc('config/levels').onSnapshot(snap=>{S.lvl=snap.exists?snap.data():null;try{if(S.view==='area')refreshRecent();if($('#ptBody'))paintPoints();}catch(e){}},e=>{});
   S.db.doc('config/maintenanceMode').onSnapshot(snap=>{S.maint=snap.exists?snap.data():null;paintMaintLock();},e=>{});
+  S.db.doc('config/restoreProgress').onSnapshot(snap=>{S.restoreProgress=snap.exists?snap.data():null;paintMaintLock();},e=>{});
   await resolveAccount();await evalGate();
 }
 /* ---------- language (English / French) ---------- */

@@ -154,16 +154,53 @@ It needs no code, no terminal, and no help from Claude to run. Three screens:
    Password (below), then a plain-language count of what will change, then one Restore button that itself
    asks for an explicit "yes, overwrite production" confirmation.
 
-From that click on, everything else is automatic: a fresh emergency backup is taken and verified first,
-maintenance mode locks out other devices, the restore runs in small resumable steps, every record is read
-back and compared against the backup afterward, and maintenance mode turns itself back off once that's
-done. If a restore is interrupted (closed tab, lost connection), reopening the wizard picks it back up —
-it does not ask for the Master Recovery Password again for the *same* restore, only for a new one.
+From that click on, everything else is automatic, and — since the engine described below was added — this
+is genuinely true rather than depending on the wizard tab staying open: a fresh emergency backup is taken
+and verified first, maintenance mode locks out other devices, the restore runs in small resumable steps,
+optional orphan deletion (off by default — a checkbox on screen 2, only offered for a full restore) runs
+after that if asked for, every record is read back and compared against the backup afterward, and
+maintenance mode turns itself back off once all of that's done.
+
+**The automatic engine.** The backup file is uploaded to the server *before* the Master Recovery Password
+is even asked for, and from the moment the password is accepted, the job that's created never again needs
+anything from the browser: a separate Cloudflare Worker, `restore-driver-worker/` (a sibling to
+`drive-backup-worker/`, same "a Cron Trigger can't live on Pages Functions so it gets its own tiny Worker"
+reason), calls the same server-side step the wizard itself calls once a minute, forever, regardless of
+whether any tab is open, any browser is running, or the admin's computer is even turned on. Reopening the
+Logbook on *any* device shows the restore's live progress (and, if it gets stuck, a Resume/Roll back
+panel) on the maintenance screen — no need to reopen the wizard just to check.
+
+**If something keeps failing** (not a one-off blip — several tries in a row), the engine stops retrying on
+its own, leaves maintenance mode ON (a restore that's paused is safer than one still fighting with
+whatever's broken), and shows the admin a plain "this needs you" panel with two choices: **Resume** (try
+again, e.g. after a Firebase hiccup clears up) or **Roll back** (below).
 
 **If a restore itself turns out to be the problem**, "Roll back last restore…" next to it restores the
 automatic emergency backup taken just before it — same identity checks, same one-click-isn't-enough
-confirmation. Only the single most recent emergency backup is kept (it is a short-lived undo, not a
-long-term backup — the nightly Google Drive backups already cover that).
+confirmation, and the same cron-driven automatic engine behind it (a rollback can get stuck exactly like a
+restore can, and recovers the same way). Only the single most recent emergency backup is kept (it is a
+short-lived undo, not a long-term backup — the nightly Google Drive backups already cover that).
+
+### One-time setup for the automatic engine
+
+1. Cloudflare Pages → twingulf-logbook → Settings → Variables and Secrets, add:
+   - `RESTORE_AUTOMATION_TOKEN` — any long random string (e.g.
+     `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`). This is what lets the
+     Cron Worker continue a restore without a browser session. Treat it like a password.
+   - `RESTORE_PRODUCTION_ENABLED` — leave unset (or anything other than the exact text `true`) until the
+     engine has been tested end-to-end against the isolated test project. While unset, the wizard refuses
+     to *start* a new restore or rollback against the real database (continuing/cancelling an
+     already-started one still works) — this is a deliberate kill switch, separate from the Master
+     Recovery Password, and is explained on screen if someone tries.
+   - `RESTORE_USE_TEST_PROJECT` — set to `true` only while testing, so every restore action (reads and
+     writes alike) goes to the isolated test project instead, reusing the `RESTORE_FIREBASE_PROJECT_ID` /
+     `RESTORE_FIREBASE_SERVICE_ACCOUNT` secrets already set up for "Restore from backup (test project
+     only)". Unset it (or set it to anything other than `true`) once testing is done.
+2. Deploy `restore-driver-worker/` as its own Cloudflare Worker (Workers & Pages → Create → Worker,
+   `wrangler deploy` from that folder, or paste `src/index.js` into the dashboard editor) and set its own
+   `RESTORE_AUTOMATION_TOKEN` secret to the *exact same value* as the Pages one above. Nothing else to
+   configure — it has no KV binding and no Firestore credentials of its own; it only calls the Pages
+   Function's own `/api/restore` endpoint once a minute.
 
 This wizard is built and maintained in `functions/api/restore.js`; the architecture behind it (why it
 needs its own Master Recovery Password, how the resumable batches and quotas work) was discussed and

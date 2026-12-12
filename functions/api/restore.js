@@ -17,6 +17,40 @@
      - Every write is read back and compared afterward (fieldsEqual(), same as backup-restore.js) -- a doc
        count alone is never enough to call a restore good.
 
+   THE AUTOMATIC ENGINE (added after the Dec 12 incident where a selective restore stalled mid-way with
+   the admin's browser as the only thing driving it forward):
+     - The wizard no longer pushes batches of documents from the browser's own memory. Instead, once the
+       admin picks a backup file, the file's contents are uploaded to the server FIRST (action
+       'upload-start' / 'upload-chunk' / 'upload-finish'), stored in RESTORE_KV as small fixed-size
+       batches (same pattern as the emergency backup -- see "rb:batch:" below) under a short-lived
+       uploadId. Only once that upload exists does 'confirm' create a job that references it. From that
+       moment on, EVERY action a restore needs (the emergency backup, writing the restored documents,
+       optionally deleting orphans, and verifying) can be driven by the server alone, with no document
+       content coming from the browser at all.
+     - 'auto-tick' is the one action that actually does this driving. It does ONE small bounded unit of
+       work (same per-tick budget as the existing backup-tick/write/rollback-tick actions) and can be
+       called two ways: (1) by the wizard itself, authenticated the normal admin+job way, so the UI stays
+       responsive and shows live progress while it's open; (2) by a separate Cloudflare Worker
+       (restore-driver-worker/, a sibling to drive-backup-worker/) on a Cron Trigger every minute,
+       authenticated instead by a shared secret (RESTORE_AUTOMATION_TOKEN) since a cron has no browser
+       session to present. Both call sites run the exact same server-side logic -- the cron caller isn't a
+       lesser or different path, it's the SAME engine, which is what makes "closes the browser / loses
+       internet / PC turns off" harmless: the cron keeps calling auto-tick once a minute regardless, and
+       picks up from the job's own saved cursor every time.
+     - A transient failure (a timed-out Firestore call, a dropped connection) does not stop the job: the
+       job's progress fields are only ever saved AFTER a tick succeeds, so a failed tick simply leaves the
+       cursor where it was and the very next tick (either the wizard's own loop or the next cron minute)
+       retries the same spot. Only after AUTO_RETRY_LIMIT CONSECUTIVE failed ticks does the job stop
+       retrying on its own and move to phase 'needs-recovery' -- maintenance mode is deliberately left ON
+       at that point (the database is safer half-restored-and-paused than half-restored-and-still-being-
+       written-to by something that keeps failing), and the wizard shows a plain "this needs you" panel
+       with two choices: Resume (clears the failure count and lets auto-tick keep trying) or Roll back
+       (the existing, separately-resumable rollback-tick machinery, which the cron also now drives).
+     - Reopening the Logbook shows current progress to every signed-in user (not just the admin) because
+       every tick also mirrors a small summary into config/restoreProgress, an ordinary Firestore doc read
+       the same way config/maintenanceMode already is -- no admin-gated API call needed just to see "a
+       restore is running, 812 of 1311 written".
+
    ONE-TIME SETUP (do this once, in Cloudflare Pages > this project > Settings):
      1. Functions > KV namespace bindings > add: RESTORE_KV = the "RESTORE_KV" namespace (already created).
      2. Settings > Variables and Secrets > add a new Secret: RESTORE_MASTER_HASH
@@ -24,22 +58,36 @@
             node generate-recovery-hash.js
           and pasting the single line it prints (starts with "pbkdf2-sha256$"). See RECOVERY.md, "Master
           Recovery Password", for the full walkthrough, and how to change or reset it later.
-     3. Nothing else: this reuses the FIREBASE_SERVICE_ACCOUNT secret that's already set up for backups
+     3. Add a Secret: RESTORE_AUTOMATION_TOKEN -- any long random string, shared with restore-driver-worker
+        (see that folder's wrangler.toml / README for the matching secret name there). This is what lets
+        the Cron Worker call 'auto-tick' without a browser session. Treat it like a password.
+     4. Add a Secret: RESTORE_PRODUCTION_ENABLED, set to the literal text "true" -- ONLY once the automatic
+        engine above has been fully tested against the isolated test project (RESTORE_USE_TEST_PROJECT, see
+        below). Left unset or anything else, every action that would start a NEW restore or rollback job
+        against the real production project is refused with a clear message, even with a correct Master
+        Recovery Password. This never blocks reading (diff/list-paths/status) or continuing an
+        already-approved job, only STARTING a new one.
+     5. Nothing else: this reuses the FIREBASE_SERVICE_ACCOUNT secret that's already set up for backups
         and password changes -- that key already has read/write access to the production database.
    Until RESTORE_KV and RESTORE_MASTER_HASH both exist, every action below fails closed with a clear
    message and changes nothing.
 
-   TESTING ESCAPE HATCH (must be unset before this is considered done): if the Cloudflare secret
-   RESTORE_TEST_TARGET_PROJECT_ID is set, ALL writes/deletes/reads of "production" below go to that
-   project instead of the real one -- this is only ever set temporarily, by Claude, pointed at the same
-   separate test project backup-restore.js already uses. Because a service account's credentials only
-   work against its OWN project, this also switches which key signs those data requests: to
-   RESTORE_FIREBASE_SERVICE_ACCOUNT (the test project's own key, already set up for backup-restore.js)
-   instead of FIREBASE_SERVICE_ACCOUNT (production's). The one exception is the admin check itself, which
-   always reads production's own admins/ collection with FIREBASE_SERVICE_ACCOUNT, override or not --
-   that's read-only, and it's what proves the caller is really an admin. Confirm
-   RESTORE_TEST_TARGET_PROJECT_ID is NOT set in Cloudflare before treating this as finished -- with it
-   unset, every data operation below uses FIREBASE_SERVICE_ACCOUNT against the real project, full stop. */
+   TESTING, EXCLUSIVELY AGAINST THE ISOLATED TEST PROJECT: set the Secret RESTORE_USE_TEST_PROJECT to the
+   literal text "true". While that's set, every data read/write below (admin-doc check excepted, see
+   next paragraph) goes to RESTORE_FIREBASE_PROJECT_ID using the RESTORE_FIREBASE_SERVICE_ACCOUNT key --
+   the SAME two secrets backup-restore.js already uses for its always-test-project restore drill, reused
+   here rather than inventing new ones. A service account's credentials only work against its own project,
+   which is what makes this safe: with RESTORE_USE_TEST_PROJECT unset (or anything other than "true"), every
+   data operation uses FIREBASE_SERVICE_ACCOUNT against the real project, full stop, and the
+   RESTORE_PRODUCTION_ENABLED gate above additionally refuses to even START a new job there until that
+   secret says testing has passed. (A legacy escape hatch, RESTORE_TEST_TARGET_PROJECT_ID, is still honored
+   if ever set directly, for backward compatibility, but RESTORE_USE_TEST_PROJECT + RESTORE_FIREBASE_PROJECT_ID
+   is the normal way to point this at the test project without having to know or copy the test project's id
+   into a second secret.)
+
+   The one exception to all of the above is the admin check itself, which always reads production's own
+   admins/ collection with FIREBASE_SERVICE_ACCOUNT, test mode or not -- that's read-only, and it's what
+   proves the caller is really an admin. */
 const PROD_PROJECT = 'twingulf-logbook-a06fa';
 const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, same as firebase-config.js */
 
@@ -56,6 +104,12 @@ const PAGES_PER_TICK = 6;        // Firestore list pages per backup-tick / list-
 const AUTH_TTL_MS = 2 * 3600e3;  // a confirmed job's authorization is good for 2 hours of (resumable) work
 const FAIL_LIMIT = 5;            // consecutive wrong recovery-password attempts allowed
 const LOCKOUT_MS = 15 * 60e3;    // lockout once FAIL_LIMIT is reached
+const EB_BATCH_SIZE = 25;        // emergency-backup (of the LIVE data) batch size -- see comment near ebBatchAppend
+const RB_BATCH_SIZE = 25;        // uploaded restore-source batch size -- same reasoning, see rbBatchAppend
+const UPLOAD_OPEN_TTL_SEC = 2 * 3600;   // an 'upload-start' session that's never finished auto-expires
+const UPLOAD_CLOSED_TTL_SEC = 6 * 3600; // a finished upload lives long enough to survive a slow review+confirm
+const AUTO_RETRY_LIMIT = 5;      // consecutive failed auto-ticks before a job stops retrying itself and
+                                  // asks a human (see "needs-recovery" in the file-level comment above)
 
 const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
 // Every outbound call (Google OAuth, Firestore) goes through this instead of a bare fetch(), so a slow or
@@ -72,10 +126,20 @@ async function fx(label, url, opts) {
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const b64uText = (s) => b64u(new TextEncoder().encode(s));
 
+// RESTORE_USE_TEST_PROJECT=true reuses RESTORE_FIREBASE_PROJECT_ID / RESTORE_FIREBASE_SERVICE_ACCOUNT --
+// the same two secrets backup-restore.js's always-test-project restore drill already uses -- so testing
+// this engine never requires learning or copying the test project's id into a brand new secret.
+// RESTORE_TEST_TARGET_PROJECT_ID is kept only as a legacy direct override, for backward compatibility.
 function targetProject(env) {
-  const t = String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim();
-  return t || PROD_PROJECT;
+  if (String(env.RESTORE_USE_TEST_PROJECT || '').trim() === 'true') {
+    const t = String(env.RESTORE_FIREBASE_PROJECT_ID || '').trim();
+    if (t) return t;
+  }
+  const legacy = String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim();
+  if (legacy) return legacy;
+  return PROD_PROJECT;
 }
+function usingTestProject(env) { return targetProject(env) !== PROD_PROJECT; }
 
 function readSA(raw) {
   let s = raw || '';
@@ -268,7 +332,10 @@ function httpError(code, message) { const e = new Error(message); e.httpCode = c
 // each does its own KV get-then-put with no isolation, so whichever finishes last silently overwrites (not
 // merges) whatever the other had just appended -- discovered during testing as a corrupted, truncated
 // emergency-backup JSON blob. This is a short best-effort lock (KV has no compare-and-set), not a perfect
-// one, but it closes the specific race that caused that corruption.
+// one, but it closes the specific race that caused that corruption. It is also what makes it safe for BOTH
+// the wizard's own polling loop AND the Cron Worker to call auto-tick around the same moment: whichever
+// gets there first holds the lock for this tick, and the other's result is rejected via stillHoldsLock(),
+// never double-applied.
 // Generous on purpose: testing showed a single tick can occasionally take many minutes under load (KV
 // contention, cold starts, flaky connectivity between the caller and Cloudflare), and if the lock's TTL is
 // shorter than that, a client that gives up waiting and retries can acquire a NEW lock while the ORIGINAL
@@ -313,7 +380,6 @@ async function stillHoldsLock(env, lockToken) {
    many MB (a 334-document "logs" collection measured at 5+MB live), and rollback-tick was still
    re-parsing that whole collection on every tick while working through it. Fixed-size batches bound the
    JSON.parse cost per tick to one small batch, independent of how big any single collection is. ---------- */
-const EB_BATCH_SIZE = 25;
 async function ebBatchAppend(env, cid, batchIdx, text) {
   const key = 'eb:batch:' + cid + ':' + batchIdx;
   const existing = (await env.RESTORE_KV.get(key)) || '';
@@ -332,14 +398,306 @@ async function ebClearAll(env, meta) {
   }
 }
 
+/* ---------- uploaded restore-source: the backup file the admin is restoring FROM, uploaded by the
+   browser into RESTORE_KV BEFORE a job is created (so the job, once created, never again depends on the
+   browser for document content). Same fixed-size-batch shape as the emergency backup above
+   ('rb:batch:<uploadId>:<collectionId>:<batchIndex>'), plus a parallel, much smaller
+   'rb:paths:<uploadId>:<collectionId>' (just the relative doc paths, not full content) used only for the
+   optional orphan-deletion phase, which needs to know "is this live path present in the backup" without
+   re-parsing every document's full content to find out. A manifest ('rb:meta:<uploadId>') tracks which
+   collections have been uploaded so far and their counts; its 'status' is 'open' while the browser is
+   still sending chunks and 'closed' once 'upload-finish' is called (only a 'closed' upload can be
+   referenced by 'confirm'). Both the open and closed states carry a KV expirationTtl so an abandoned
+   upload (the admin closed the wizard partway through picking a file) cleans itself up instead of sitting
+   in RESTORE_KV forever. ---------- */
+async function rbBatchAppend(env, uploadId, cid, batchIdx, text) {
+  const key = 'rb:batch:' + uploadId + ':' + cid + ':' + batchIdx;
+  const existing = (await env.RESTORE_KV.get(key)) || '';
+  await env.RESTORE_KV.put(key, existing + text, { expirationTtl: UPLOAD_CLOSED_TTL_SEC });
+}
+async function rbBatchRead(env, uploadId, cid, batchIdx) {
+  const raw = (await env.RESTORE_KV.get('rb:batch:' + uploadId + ':' + cid + ':' + batchIdx)) || '';
+  return JSON.parse('[' + raw + ']');
+}
+async function rbPathsAppend(env, uploadId, cid, newPaths) {
+  if (!newPaths.length) return;
+  const key = 'rb:paths:' + uploadId + ':' + cid;
+  const existing = (await env.RESTORE_KV.get(key, { type: 'json' })) || [];
+  existing.push(...newPaths);
+  await env.RESTORE_KV.put(key, JSON.stringify(existing), { expirationTtl: UPLOAD_CLOSED_TTL_SEC });
+}
+async function rbPathsRead(env, uploadId, cid) {
+  return (await env.RESTORE_KV.get('rb:paths:' + uploadId + ':' + cid, { type: 'json' })) || [];
+}
+async function rbMetaGet(env, uploadId) { return env.RESTORE_KV.get('rb:meta:' + uploadId, { type: 'json' }); }
+async function rbMetaClear(env, source) {
+  if (!source || !Array.isArray(source.collections)) return;
+  for (const cid of source.collections) {
+    const count = (source.counts && source.counts[cid]) || 0;
+    const numBatches = Math.max(1, Math.ceil(count / RB_BATCH_SIZE));
+    for (let b = 0; b < numBatches; b++) { try { await env.RESTORE_KV.delete('rb:batch:' + source.uploadId + ':' + cid + ':' + b); } catch (e) {} }
+    try { await env.RESTORE_KV.delete('rb:paths:' + source.uploadId + ':' + cid); } catch (e) {}
+  }
+  try { await env.RESTORE_KV.delete('rb:meta:' + source.uploadId); } catch (e) {}
+}
+
 async function setMaintenance(tok, targetProj, on, jobId) {
   const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/config/maintenanceMode';
   await fx('set maintenance mode', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: toFs({ on, jobId: jobId || null, since: new Date().toISOString() }).mapValue.fields }) });
 }
 
+// Best-effort mirror of job progress into an ordinary Firestore doc every signed-in user's client already
+// reads the same way it reads config/maintenanceMode (see index.html's onSnapshot listeners) -- this is
+// how "reopening the Logbook displays current restoration progress" works without needing an admin-gated
+// API call just to show a progress bar. Never allowed to fail the tick itself.
+async function mirrorProgress(tok, targetProj, job) {
+  try {
+    const total = (job.source && job.source.total) || job.total || 0;
+    const payload = {
+      active: job.phase !== 'done',
+      kind: job.kind,
+      phase: job.phase,
+      restored: job.restored || 0,
+      total,
+      deleted: job.deleted || 0,
+      mismatched: (job.mismatched || []).length,
+      failed: (job.failed || []).length,
+      needsRecovery: job.phase === 'needs-recovery',
+      lastError: job.lastError || null,
+      updatedAt: new Date().toISOString(),
+      jobId: job.id,
+    };
+    const fields = toFs(payload).mapValue.fields;
+    const mask = Object.keys(fields).map((k) => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
+    const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/config/restoreProgress?' + mask;
+    await fx('restore progress', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields }) });
+  } catch (e) { /* best-effort -- a UI progress mirror must never fail the actual restore */ }
+}
+async function clearProgress(tok, targetProj) {
+  try {
+    const fields = toFs({ active: false, updatedAt: new Date().toISOString() }).mapValue.fields;
+    const mask = Object.keys(fields).map((k) => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
+    const url = 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents/config/restoreProgress?' + mask;
+    await fx('restore progress', url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields }) });
+  } catch (e) {}
+}
+
+/* ---------- the four tick functions. Each does ONE small bounded unit of work and mutates `job` in
+   place; none of them acquire the lock, check the fence, or save the job themselves -- runAutoTick (and,
+   for backward compatibility, the individual action handlers below) do that uniformly around whichever of
+   these actually runs, so there is exactly one place that implements "only persist progress after a tick
+   genuinely finishes". ---------- */
+
+async function tickBackup(env, tok, targetProj, job) {
+  const kv = env.RESTORE_KV;
+  const piecesByBatch = {};
+  const push = (cid, batchIdx, text) => {
+    const forCid = (piecesByBatch[cid] = piecesByBatch[cid] || {});
+    (forCid[batchIdx] = forCid[batchIdx] || []).push(text);
+  };
+  if (job.ebCollections === null) {
+    const oldMeta = await kv.get('emergencyBackupMeta', { type: 'json' });
+    if (oldMeta) await ebClearAll(env, oldMeta);
+    const ids = []; let pt;
+    do {
+      const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
+      const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken;
+    } while (pt);
+    job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
+  }
+  let pages = 0;
+  while (pages < PAGES_PER_TICK && job.ebCollectionIndex < job.ebCollections.length) {
+    const cid = job.ebCollections[job.ebCollectionIndex];
+    const page = await listOnePage(tok, targetProj, cid, job.ebPageToken || undefined);
+    page.documents.forEach((d) => {
+      const idx = job.ebCounts[cid] || 0;
+      const batchIdx = Math.floor(idx / EB_BATCH_SIZE);
+      const posInBatch = idx % EB_BATCH_SIZE;
+      push(cid, batchIdx, (posInBatch > 0 ? ',' : '') + JSON.stringify(d));
+      job.ebCounts[cid] = idx + 1; job.ebTotal++;
+    });
+    pages++;
+    if (page.nextPageToken) { job.ebPageToken = page.nextPageToken; }
+    else { job.ebCollectionIndex++; job.ebPageToken = null; }
+  }
+  const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
+  for (const cid of Object.keys(piecesByBatch)) {
+    for (const batchIdx of Object.keys(piecesByBatch[cid])) {
+      await ebBatchAppend(env, cid, batchIdx, piecesByBatch[cid][batchIdx].join(''));
+    }
+  }
+  if (finishedCollecting) {
+    await kv.put('emergencyBackupMeta', JSON.stringify({ takenAt: new Date().toISOString(), totalDocuments: job.ebTotal, forJobId: job.id, collections: job.ebCollections, counts: job.ebCounts }));
+    job.phase = 'running';
+    await setMaintenance(tok, targetProj, true, job.id);
+  }
+  return { done: job.phase === 'running', progress: job.ebTotal };
+}
+
+async function tickWrite(env, tok, targetProj, job) {
+  const src = job.source;
+  const cids = src.collections;
+  let budget = BATCH_LIMIT;
+  while (budget > 0 && job.wcursor.collIndex < cids.length) {
+    const cid = cids[job.wcursor.collIndex];
+    const totalInCol = (src.counts && src.counts[cid]) || 0;
+    if (job.wcursor.offset >= totalInCol) { job.wcursor.collIndex++; job.wcursor.offset = 0; continue; }
+    const batchIdx = Math.floor(job.wcursor.offset / RB_BATCH_SIZE);
+    const batchStart = batchIdx * RB_BATCH_SIZE;
+    const docsInBatch = await rbBatchRead(env, src.uploadId, cid, batchIdx);
+    while (budget > 0 && job.wcursor.offset < totalInCol && (job.wcursor.offset - batchStart) < docsInBatch.length) {
+      const doc = docsInBatch[job.wcursor.offset - batchStart];
+      try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
+      catch (e) { job.failed.push(String((e && e.message) || e)); }
+      job.wcursor.offset++; budget--;
+    }
+  }
+  const doneWriting = job.wcursor.collIndex >= cids.length;
+  if (doneWriting) {
+    if (job.deleteOrphans && job.scope && job.scope.mode === 'full') {
+      job.phase = 'deleting';
+    } else {
+      job.phase = 'done';
+      await setMaintenance(tok, targetProj, false, null);
+      await rbMetaClear(env, src);
+    }
+  }
+  return { done: doneWriting, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.wcursor.collIndex + '/' + cids.length };
+}
+
+async function tickDeleteOrphans(env, tok, targetProj, job) {
+  const src = job.source;
+  const cids = src.collections;
+  let budget = BATCH_LIMIT;
+  while (budget > 0 && job.delCursor.collIndex < cids.length) {
+    const cid = cids[job.delCursor.collIndex];
+    const srcPaths = new Set(await rbPathsRead(env, src.uploadId, cid));
+    const page = await listOnePage(tok, targetProj, cid, job.delCursor.pageToken || undefined);
+    for (const d of page.documents) {
+      if (budget <= 0) break;
+      let rest; try { rest = stripToRelativePath(d.name); } catch (e) { continue; }
+      if (!srcPaths.has(rest)) {
+        try { await deleteDoc(tok, rest, targetProj); job.deleted = (job.deleted || 0) + 1; }
+        catch (e) { job.failed.push('delete:' + rest); }
+        budget--;
+      }
+    }
+    if (page.nextPageToken) { job.delCursor.pageToken = page.nextPageToken; }
+    else { job.delCursor.collIndex++; job.delCursor.pageToken = null; }
+  }
+  const done = job.delCursor.collIndex >= cids.length;
+  if (done) {
+    job.phase = 'done';
+    await setMaintenance(tok, targetProj, false, null);
+    await rbMetaClear(env, src);
+  }
+  return { done, deleted: job.deleted || 0, progress: job.delCursor.collIndex + '/' + cids.length };
+}
+
+async function tickRollback(env, tok, targetProj, job) {
+  const kv = env.RESTORE_KV;
+  // The manifest just names the collections and their document counts (tiny, cheap to parse). Each
+  // step reads and JSON.parses only the ONE small fixed-size batch ('eb:batch:<id>:<batchIndex>',
+  // EB_BATCH_SIZE documents each) covering the current cursor offset -- never a whole collection and
+  // never the whole backup. See the big comment above EB_BATCH_SIZE for why even a per-collection blob
+  // wasn't small enough.
+  const meta = (await kv.get('emergencyBackupMeta', { type: 'json' })) || {};
+  const cids = meta.collections || [];
+  let budget = BATCH_LIMIT;
+  while (budget > 0 && job.cursor.chunk < cids.length) {
+    const cid = cids[job.cursor.chunk];
+    const totalInCol = (meta.counts && meta.counts[cid]) || 0;
+    if (job.cursor.offset >= totalInCol) { job.cursor.chunk++; job.cursor.offset = 0; continue; }
+    const batchIdx = Math.floor(job.cursor.offset / EB_BATCH_SIZE);
+    const batchStart = batchIdx * EB_BATCH_SIZE;
+    const docsInBatch = await ebBatchRead(env, cid, batchIdx);
+    while (budget > 0 && job.cursor.offset < totalInCol && (job.cursor.offset - batchStart) < docsInBatch.length) {
+      const doc = docsInBatch[job.cursor.offset - batchStart];
+      try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
+      catch (e) { job.failed.push(String((e && e.message) || e)); }
+      job.cursor.offset++; budget--;
+    }
+  }
+  const done = job.cursor.chunk >= cids.length;
+  if (done) { job.phase = 'done'; await setMaintenance(tok, targetProj, false, null); }
+  return { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length };
+}
+
+// The single entry point both the wizard's own polling AND the Cron Worker call. One call = one small,
+// bounded unit of work on whichever job is currently active (this is a single-admin tool -- only one
+// restore or rollback is ever in flight at a time, so there's nothing to disambiguate by caller). A
+// transient failure here is deliberately NOT escalated to the human on the first, second, third, or
+// fourth try -- job.consecutiveErrors only crosses AUTO_RETRY_LIMIT after that many IN A ROW, and any
+// intervening success resets it to zero, so a flaky connection that clears up on its own never bothers
+// anyone.
+async function runAutoTick(env, tok, targetProj, job) {
+  if (!job) return { idle: true };
+  if (job.phase === 'done' || job.phase === 'needs-recovery') return { idle: true, phase: job.phase };
+  const lockToken = await acquireLock(env, job);
+  let result;
+  try {
+    if (job.kind === 'rollback') result = await tickRollback(env, tok, targetProj, job);
+    else if (job.phase === 'backup') result = await tickBackup(env, tok, targetProj, job);
+    else if (job.phase === 'running') result = await tickWrite(env, tok, targetProj, job);
+    else if (job.phase === 'deleting') result = await tickDeleteOrphans(env, tok, targetProj, job);
+    else result = { done: true };
+    job.consecutiveErrors = 0; job.lastError = null;
+  } catch (e) {
+    job.consecutiveErrors = (job.consecutiveErrors || 0) + 1;
+    job.lastError = String((e && e.message) || e);
+    job.lastErrorAt = new Date().toISOString();
+    let escalated = false;
+    if (job.consecutiveErrors >= AUTO_RETRY_LIMIT) {
+      job.phaseBeforeRecovery = job.phase;
+      job.phase = 'needs-recovery'; // maintenance mode is deliberately left ON -- see file-level comment
+      escalated = true;
+    }
+    if (!(await stillHoldsLock(env, lockToken))) return { error: 'superseded' };
+    job.lockedUntil = 0; job.lockToken = null;
+    await saveJob(env, job);
+    await mirrorProgress(tok, targetProj, job);
+    return { error: job.lastError, consecutiveErrors: job.consecutiveErrors, escalated };
+  }
+  if (!(await stillHoldsLock(env, lockToken))) return { error: 'superseded' };
+  job.lockedUntil = 0; job.lockToken = null;
+  await saveJob(env, job);
+  if (job.phase === 'done') await clearProgress(tok, targetProj); else await mirrorProgress(tok, targetProj, job);
+  return result;
+}
+
 export async function onRequestPost({ request, env }) {
   const kv = env.RESTORE_KV;
   if (!kv) return json(500, { error: 'Restore is not set up yet: add the RESTORE_KV namespace binding in Cloudflare Pages > Settings > Functions.' });
+  let body = {};
+  try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
+  const action = String(body.action || '');
+
+  // ---- Cron-driven automatic continuation: a shared secret instead of a browser session. This is the
+  // ONLY action reachable this way, and it never bypasses the Master Recovery Password -- that gate
+  // already happened when a human created the job via 'confirm'/'rollback-confirm'. This branch only
+  // continues a job someone already authorized, exactly like a human clicking "Continue now" would. If
+  // the header doesn't match (or the secret isn't configured yet), execution falls through to the normal
+  // admin-authenticated path below, so a plain browser call to 'auto-tick' still works as before.
+  if (action === 'auto-tick') {
+    const given = String(request.headers.get('X-Restore-Automation-Token') || '');
+    if (env.RESTORE_AUTOMATION_TOKEN && given && given === env.RESTORE_AUTOMATION_TOKEN) {
+      try {
+        const targetProj = targetProject(env);
+        let tok;
+        if (usingTestProject(env)) {
+          const testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT);
+          tok = await accessToken(env, testSa);
+        } else {
+          const prodSa = readSA(env.FIREBASE_SERVICE_ACCOUNT);
+          tok = await accessToken(env, prodSa);
+        }
+        const job = await loadJob(env);
+        const result = await runAutoTick(env, tok, targetProj, job);
+        return json(200, result);
+      } catch (e) { return json(500, { error: (e && e.message) || 'Server error.' }); }
+    }
+  }
+
   let prodSa;
   try { prodSa = readSA(env.FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'Server setup missing: add FIREBASE_SERVICE_ACCOUNT in Cloudflare Pages.' }); }
   const idToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
@@ -347,25 +705,22 @@ export async function onRequestPost({ request, env }) {
   try { uid = await whoAmI(idToken); } catch (e) { return json(401, { error: 'Not signed in.' }); }
   let prodTok;
   try { prodTok = await accessToken(env, prodSa); } catch (e) { return json(500, { error: 'Server setup wrong: the FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
-  // The admin check always reads production's own admins/ doc, override or not -- read-only, and it's
+  // The admin check always reads production's own admins/ doc, test mode or not -- read-only, and it's
   // what proves the caller is really an admin in the first place.
   try { if (!(await isAdminDoc(uid, prodTok))) return json(403, { error: 'Only the admin can use Production Restore.' }); } catch (e) { return json(500, { error: 'Could not check the admin.' }); }
 
   const targetProj = targetProject(env);
   // Every ACTUAL data operation below uses this token instead. Normally it's the same production key
-  // (prodTok); only when RESTORE_TEST_TARGET_PROJECT_ID is set does it switch to the test project's own
-  // service account -- a production key simply has no IAM permissions on a different project, so without
-  // this, "testing" would just fail with permission-denied rather than risk touching production, but it
-  // also wouldn't test anything. See the file-level comment above.
+  // (prodTok); only while RESTORE_USE_TEST_PROJECT (or the legacy RESTORE_TEST_TARGET_PROJECT_ID) points
+  // elsewhere does it switch to the test project's own service account -- a production key simply has no
+  // IAM permissions on a different project, so without this, "testing" would just fail with
+  // permission-denied rather than risk touching production, but it also wouldn't test anything.
   let tok = prodTok;
-  if (String(env.RESTORE_TEST_TARGET_PROJECT_ID || '').trim()) {
+  if (usingTestProject(env)) {
     let testSa;
-    try { testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'RESTORE_TEST_TARGET_PROJECT_ID is set but RESTORE_FIREBASE_SERVICE_ACCOUNT is missing or invalid.' }); }
+    try { testSa = readSA(env.RESTORE_FIREBASE_SERVICE_ACCOUNT); } catch (e) { return json(500, { error: 'RESTORE_USE_TEST_PROJECT is set but RESTORE_FIREBASE_SERVICE_ACCOUNT is missing or invalid.' }); }
     try { tok = await accessToken(env, testSa); } catch (e) { return json(500, { error: 'The RESTORE_FIREBASE_SERVICE_ACCOUNT key was refused.' }); }
   }
-  let body = {};
-  try { body = await request.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
-  const action = String(body.action || '');
 
   try {
     if (action === 'diff') {
@@ -397,6 +752,44 @@ export async function onRequestPost({ request, env }) {
       return json(200, { paths, nextPageToken: pageToken || null });
     }
 
+    if (action === 'upload-start') {
+      const uploadId = crypto.randomUUID();
+      await kv.put('rb:meta:' + uploadId, JSON.stringify({ status: 'open', collections: [], counts: {}, total: 0, createdAt: new Date().toISOString() }), { expirationTtl: UPLOAD_OPEN_TTL_SEC });
+      return json(200, { uploadId });
+    }
+
+    if (action === 'upload-chunk') {
+      const uploadId = String(body.uploadId || ''); const cid = String(body.collectionId || '');
+      if (!uploadId || !cid) return json(400, { error: 'Missing uploadId/collectionId.' });
+      const meta = await rbMetaGet(env, uploadId);
+      if (!meta || meta.status !== 'open') return json(409, { error: 'That upload session is not open. Start the restore again from step 1.' });
+      const docs = Array.isArray(body.docs) ? body.docs : [];
+      if (!docs.length) return json(200, { ok: true, count: meta.counts[cid] || 0 });
+      if (meta.collections.indexOf(cid) < 0) meta.collections.push(cid);
+      let idx = meta.counts[cid] || 0;
+      const piecesByBatch = {}; const paths = [];
+      for (const doc of docs) {
+        const batchIdx = Math.floor(idx / RB_BATCH_SIZE), posInBatch = idx % RB_BATCH_SIZE;
+        (piecesByBatch[batchIdx] = piecesByBatch[batchIdx] || []).push((posInBatch > 0 ? ',' : '') + JSON.stringify(doc));
+        try { paths.push(stripToRelativePath(doc.name)); } catch (e) {}
+        idx++; meta.total++;
+      }
+      for (const batchIdx of Object.keys(piecesByBatch)) await rbBatchAppend(env, uploadId, cid, batchIdx, piecesByBatch[batchIdx].join(''));
+      meta.counts[cid] = idx;
+      await rbPathsAppend(env, uploadId, cid, paths);
+      await kv.put('rb:meta:' + uploadId, JSON.stringify(meta), { expirationTtl: UPLOAD_OPEN_TTL_SEC });
+      return json(200, { ok: true, count: idx });
+    }
+
+    if (action === 'upload-finish') {
+      const uploadId = String(body.uploadId || '');
+      const meta = await rbMetaGet(env, uploadId);
+      if (!meta) return json(409, { error: 'Unknown or expired upload. Start the restore again from step 1.' });
+      meta.status = 'closed';
+      await kv.put('rb:meta:' + uploadId, JSON.stringify(meta), { expirationTtl: UPLOAD_CLOSED_TTL_SEC });
+      return json(200, { ok: true, total: meta.total, collections: meta.collections });
+    }
+
     if (action === 'confirm' || action === 'rollback-confirm') {
       const pw = String(body.recoveryPassword || '');
       if (!pw) return json(400, { error: 'The Master Recovery Password is required.' });
@@ -407,22 +800,48 @@ export async function onRequestPost({ request, env }) {
       if (check.locked) return json(423, { error: 'Too many wrong attempts. Try again in about ' + Math.ceil(check.retryAfterSec / 60) + ' minutes.' });
       if (!check.ok) return json(401, { error: 'Wrong Master Recovery Password' + (check.remaining ? ' (' + check.remaining + ' attempt' + (check.remaining === 1 ? '' : 's') + ' left before a lockout).' : '.') });
 
+      // Starting a NEW job that will write to the real production project is refused until testing has
+      // explicitly been signed off (RESTORE_PRODUCTION_ENABLED="true"). This never blocks read-only
+      // actions (diff/list-paths/status) or continuing/cancelling a job that already exists, only
+      // STARTING one -- and it has no effect at all while RESTORE_USE_TEST_PROJECT points this whole file
+      // at the isolated test project instead.
+      if (!usingTestProject(env) && String(env.RESTORE_PRODUCTION_ENABLED || '').trim() !== 'true') {
+        return json(403, { error: 'Production restoration is temporarily disabled while the automatic restore engine is being validated against the isolated test project. It will stay disabled until that testing is reported as passed and RESTORE_PRODUCTION_ENABLED is explicitly turned on.' });
+      }
+
       if (action === 'rollback-confirm') {
         const meta = await kv.get('emergencyBackupMeta', { type: 'json' });
         if (!meta) return json(409, { error: 'There is no emergency backup to roll back to yet (one is taken automatically at the start of every restore).' });
         const job = { id: crypto.randomUUID(), kind: 'rollback', phase: 'running', authToken: crypto.randomUUID(), authExpiresAt: Date.now() + AUTH_TTL_MS,
-          createdAt: new Date().toISOString(), createdBy: uid, cursor: { chunk: 0, offset: 0 }, restored: 0, verified: 0, mismatched: [], failed: [], total: meta.totalDocuments || 0 };
+          createdAt: new Date().toISOString(), createdBy: uid, cursor: { chunk: 0, offset: 0 }, restored: 0, verified: 0, mismatched: [], failed: [], total: meta.totalDocuments || 0,
+          consecutiveErrors: 0, lastError: null };
         await saveJob(env, job);
         await setMaintenance(tok, targetProj, true, job.id);
+        await mirrorProgress(tok, targetProj, job);
         return json(200, { jobId: job.id, authToken: job.authToken, total: job.total });
       }
 
+      const uploadId = String(body.uploadId || '');
+      if (!uploadId) return json(400, { error: 'Missing uploadId -- upload the backup file to the server first (see RECOVERY.md).' });
+      const meta = await rbMetaGet(env, uploadId);
+      if (!meta || meta.status !== 'closed') return json(409, { error: 'That upload is not ready yet. Re-select the backup file and try again.' });
+
       const scope = (body.scope && typeof body.scope === 'object') ? body.scope : { mode: 'selective', collections: [] };
+      const deleteOrphans = !!body.deleteOrphans && scope.mode === 'full'; // disabled by default; only meaningful for a full restore
+      const sourceCollections = scope.mode === 'full' ? meta.collections.slice() : scope.collections.filter((c) => meta.collections.indexOf(c) >= 0);
+      const sourceCounts = {}; let sourceTotal = 0;
+      for (const cid of sourceCollections) { sourceCounts[cid] = meta.counts[cid] || 0; sourceTotal += sourceCounts[cid]; }
+
       const job = { id: crypto.randomUUID(), kind: 'restore', phase: 'backup', authToken: crypto.randomUUID(), authExpiresAt: Date.now() + AUTH_TTL_MS,
-        createdAt: new Date().toISOString(), createdBy: uid, scope, ebCollections: null, ebCollectionIndex: 0, ebPageToken: null, ebCounts: {}, ebTotal: 0,
-        restored: 0, verified: 0, mismatched: [], failed: [] };
+        createdAt: new Date().toISOString(), createdBy: uid, scope, deleteOrphans,
+        source: { uploadId, collections: sourceCollections, counts: sourceCounts, total: sourceTotal },
+        ebCollections: null, ebCollectionIndex: 0, ebPageToken: null, ebCounts: {}, ebTotal: 0,
+        wcursor: { collIndex: 0, offset: 0 }, delCursor: { collIndex: 0, pageToken: null },
+        restored: 0, verified: 0, mismatched: [], failed: [], deleted: 0,
+        consecutiveErrors: 0, lastError: null };
       await saveJob(env, job);
-      return json(200, { jobId: job.id, authToken: job.authToken });
+      await mirrorProgress(tok, targetProj, job);
+      return json(200, { jobId: job.id, authToken: job.authToken, total: sourceTotal });
     }
 
     if (action === 'status') {
@@ -432,64 +851,55 @@ export async function onRequestPost({ request, env }) {
       return json(200, { job: safe });
     }
 
+    // Kept for backward compatibility / a manual "do this one step now" nudge from the wizard while it's
+    // open -- the normal path going forward is 'auto-tick', which does this same step automatically
+    // (driven by the Cron Worker) whether or not anyone has the wizard open at all.
     if (action === 'backup-tick') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.kind !== 'restore' || job.phase !== 'backup') return json(200, { done: true, progress: job.ebTotal });
       const lockToken = await acquireLock(env, job);
-      // Pieces collected THIS TICK, grouped by (collection, fixed-size batch index) -- see the big
-      // comment above EB_BATCH_SIZE for why documents are chunked this finely rather than one blob per
-      // collection. piecesByBatch[cid][batchIdx] accumulates fragments; each (cid, batchIdx) pair is
-      // flushed with one ebBatchAppend call at the end of the tick, not one KV round trip per document.
-      const piecesByBatch = {};
-      const push = (cid, batchIdx, text) => {
-        const forCid = (piecesByBatch[cid] = piecesByBatch[cid] || {});
-        (forCid[batchIdx] = forCid[batchIdx] || []).push(text);
-      };
-      if (job.ebCollections === null) {
-        const oldMeta = await kv.get('emergencyBackupMeta', { type: 'json' });
-        if (oldMeta) await ebClearAll(env, oldMeta);
-        const ids = []; let pt;
-        do { const r = await fx('list collections', 'https://firestore.googleapis.com/v1/projects/' + targetProj + '/databases/(default)/documents:listCollectionIds', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(pt ? { pageSize: 300, pageToken: pt } : { pageSize: 300 }) });
-          const j = await r.json(); if (!r.ok) throw new Error('listCollectionIds'); (j.collectionIds || []).forEach((id) => ids.push(id)); pt = j.nextPageToken; } while (pt);
-        job.ebCollections = ids.filter((id) => id.slice(0, 3) !== 'lg_');
-      }
-      let pages = 0;
-      while (pages < PAGES_PER_TICK && job.ebCollectionIndex < job.ebCollections.length) {
-        const cid = job.ebCollections[job.ebCollectionIndex];
-        const page = await listOnePage(tok, targetProj, cid, job.ebPageToken || undefined);
-        page.documents.forEach((d) => {
-          const idx = job.ebCounts[cid] || 0;
-          const batchIdx = Math.floor(idx / EB_BATCH_SIZE);
-          const posInBatch = idx % EB_BATCH_SIZE;
-          push(cid, batchIdx, (posInBatch > 0 ? ',' : '') + JSON.stringify(d));
-          job.ebCounts[cid] = idx + 1; job.ebTotal++;
-        });
-        pages++;
-        if (page.nextPageToken) { job.ebPageToken = page.nextPageToken; }
-        else { job.ebCollectionIndex++; job.ebPageToken = null; }
-      }
-      const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
-      // Fencing check: if this call has taken so long that someone else gave up on it and started a new
-      // one (which would have acquired a new lockToken), this call's results are stale -- discard them
-      // instead of writing stale/duplicate content into the buffer. See acquireLock's comment above.
-      if (!(await stillHoldsLock(env, lockToken))) {
-        return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk corrupting the backup.' });
-      }
-      for (const cid of Object.keys(piecesByBatch)) {
-        for (const batchIdx of Object.keys(piecesByBatch[cid])) {
-          await ebBatchAppend(env, cid, batchIdx, piecesByBatch[cid][batchIdx].join(''));
-        }
-      }
-      if (finishedCollecting) {
-        await kv.put('emergencyBackupMeta', JSON.stringify({ takenAt: new Date().toISOString(), totalDocuments: job.ebTotal, forJobId: job.id, collections: job.ebCollections, counts: job.ebCounts }));
-        job.phase = 'running';
-        await setMaintenance(tok, targetProj, true, job.id);
-      }
+      let result;
+      try { result = await tickBackup(env, tok, targetProj, job); }
+      catch (e) { throw e; }
+      if (!(await stillHoldsLock(env, lockToken))) return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk corrupting the backup.' });
       job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
-      return json(200, { done: job.phase === 'running', progress: job.ebTotal });
+      await mirrorProgress(tok, targetProj, job);
+      return json(200, result);
     }
 
+    // The engine's main entry point -- see runAutoTick's comment above. Reachable here with a normal
+    // admin+job session (the wizard calls this in a loop while it's open); the Cron Worker reaches the
+    // same code through the shared-secret branch near the top of this function instead.
+    if (action === 'auto-tick') {
+      const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
+      const result = await runAutoTick(env, tok, targetProj, job);
+      return json(200, result);
+    }
+
+    // A human telling a 'needs-recovery' job to keep trying after looking into (or simply waiting out)
+    // whatever was failing. Clears the failure count; does NOT require the Master Recovery Password again
+    // -- that already happened when this job was first created, and resuming an already-authorized job is
+    // not the same as starting a new one. Deliberately does NOT require the job's own authToken (unlike
+    // every tick-type action above): that token only ever lived in the one browser tab that ran the
+    // original wizard, and a job stuck in 'needs-recovery' may well be noticed from a DIFFERENT device or
+    // a freshly reloaded page with no memory of it. Being signed in as the admin (already checked above,
+    // same as every other admin action in this app) is enough to say "try again".
+    if (action === 'resume') {
+      const job = await loadJob(env);
+      if (!job) return json(409, { error: 'No restore is in progress.' });
+      if (body.jobId && job.id !== body.jobId) return json(409, { error: 'That restore is no longer the active one.' });
+      if (job.phase !== 'needs-recovery') return json(409, { error: 'This job is not waiting for recovery.' });
+      job.phase = job.phaseBeforeRecovery || 'running';
+      job.phaseBeforeRecovery = null;
+      job.consecutiveErrors = 0; job.lastError = null;
+      await saveJob(env, job);
+      await mirrorProgress(tok, targetProj, job);
+      return json(200, { ok: true, phase: job.phase });
+    }
+
+    // Kept for backward compatibility; auto-tick (and the Cron Worker behind it) now drives this
+    // automatically, but the wizard can still call it directly for an immediate nudge while open.
     if (action === 'write') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to write yet (current phase: ' + job.phase + ').' });
@@ -518,42 +928,19 @@ export async function onRequestPost({ request, env }) {
       if (job.kind !== 'rollback') return json(400, { error: 'Not a rollback job.' });
       if (job.phase === 'done') return json(200, { done: true, restored: job.restored, verified: job.verified });
       const lockToken = await acquireLock(env, job);
-      // The manifest just names the collections and their document counts (tiny, cheap to parse). Each
-      // step reads and JSON.parses only the ONE small fixed-size batch ('eb:batch:<id>:<batchIndex>',
-      // EB_BATCH_SIZE documents each) covering the current cursor offset -- never a whole collection and
-      // never the whole backup. See the big comment above EB_BATCH_SIZE for why even a per-collection blob
-      // wasn't small enough (a 334-document collection measured at 5+MB live, re-parsed every tick while
-      // working through it, still tripped Cloudflare's per-invocation CPU limit).
-      const meta = await kv.get('emergencyBackupMeta', { type: 'json' }) || {};
-      const cids = meta.collections || [];
-      let budget = BATCH_LIMIT;
-      while (budget > 0 && job.cursor.chunk < cids.length) {
-        const cid = cids[job.cursor.chunk];
-        const totalInCol = (meta.counts && meta.counts[cid]) || 0;
-        if (job.cursor.offset >= totalInCol) { job.cursor.chunk++; job.cursor.offset = 0; continue; }
-        const batchIdx = Math.floor(job.cursor.offset / EB_BATCH_SIZE);
-        const batchStart = batchIdx * EB_BATCH_SIZE;
-        const docsInBatch = await ebBatchRead(env, cid, batchIdx);
-        while (budget > 0 && job.cursor.offset < totalInCol && (job.cursor.offset - batchStart) < docsInBatch.length) {
-          const doc = docsInBatch[job.cursor.offset - batchStart];
-          try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
-          catch (e) { job.failed.push(String((e && e.message) || e)); }
-          job.cursor.offset++; budget--;
-        }
-      }
-      const done = job.cursor.chunk >= cids.length;
+      const result = await tickRollback(env, tok, targetProj, job);
       if (!(await stillHoldsLock(env, lockToken))) {
         return json(409, { error: 'This step took too long and was superseded by a newer attempt; its results were discarded rather than risk double-counting.' });
       }
-      if (done) { job.phase = 'done'; await setMaintenance(tok, targetProj, false, null); }
       job.lockedUntil = 0; job.lockToken = null;
       await saveJob(env, job);
-      return json(200, { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length });
+      if (job.phase === 'done') await clearProgress(tok, targetProj); else await mirrorProgress(tok, targetProj, job);
+      return json(200, result);
     }
 
     if (action === 'delete') {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
-      if (job.phase !== 'running') return json(409, { error: 'This restore is not ready to delete yet.' });
+      if (job.phase !== 'running' && job.phase !== 'deleting') return json(409, { error: 'This restore is not ready to delete yet.' });
       const lockToken = await acquireLock(env, job);
       const paths = Array.isArray(body.paths) ? body.paths.slice(0, BATCH_LIMIT) : [];
       let deleted = 0; const failed = [];
@@ -571,12 +958,19 @@ export async function onRequestPost({ request, env }) {
       const job = await loadJob(env); requireJob(job, body.jobId, body.authToken);
       await setMaintenance(tok, targetProj, false, null);
       job.phase = 'done'; await saveJob(env, job);
+      await clearProgress(tok, targetProj);
+      if (job.source) await rbMetaClear(env, job.source);
       return json(200, { ok: true, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, deleted: job.deleted || 0 });
     }
 
     if (action === 'cancel') {
       const job = await loadJob(env);
-      if (job && job.id === body.jobId) { await setMaintenance(tok, targetProj, false, null); await clearJob(env); }
+      if (job && job.id === body.jobId) {
+        await setMaintenance(tok, targetProj, false, null);
+        await clearProgress(tok, targetProj);
+        if (job.kind === 'restore' && job.source) await rbMetaClear(env, job.source);
+        await clearJob(env);
+      }
       return json(200, { ok: true });
     }
 
