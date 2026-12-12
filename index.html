@@ -489,7 +489,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v197';
+const APP_V='plant-v198';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5987,32 +5987,47 @@ async function prwReview(){
     }
   }
   p.diff={added,changed,unchanged,removed};
-  dEl.innerHTML='<div class="status" style="margin-bottom:10px">Added <b>'+added+'</b> · Changed <b>'+changed+'</b> · Unchanged <b>'+unchanged+'</b>'+(p.mode==='full'?' · Will remove <b>'+removed+'</b>':'')+'</div>'+
-    // Asked here, right next to the final commit, so a wrong Master Recovery Password is caught the
-    // instant Restore is clicked -- not after the diff review you just waited through.
+  btn.disabled=false;p.busy=false;
+  prwRenderDiffStep();
+}
+// Renders the diff summary + Master Recovery Password field + Restore button. Called once after the diff
+// finishes, and again (with an error message) if the password turns out to be wrong -- see prwConfirmAndGo.
+// Re-rendering here instead of resetting the whole wizard means a mistyped password just needs retyping,
+// not re-uploading the file, re-picking the mode, and sitting through the whole diff review again. The
+// server has its own attempt counter and lockout (see restore.js) -- this just lets the UI get out of the
+// way of using it.
+function prwRenderDiffStep(errMsg){
+  const p=S.prw,dEl=$('#prwDiff'),d=p.diff;
+  dEl.innerHTML='<div class="status" style="margin-bottom:10px">Added <b>'+d.added+'</b> · Changed <b>'+d.changed+'</b> · Unchanged <b>'+d.unchanged+'</b>'+(p.mode==='full'?' · Will remove <b>'+d.removed+'</b>':'')+'</div>'+
+    (errMsg?'<p class="small" style="color:var(--bad)">'+esc(errMsg)+'</p>':'')+
     '<label class="l">Master Recovery Password<input type="password" id="prwRecPw" autocomplete="off"></label>'+
     '<button type="button" class="btn pri big" id="prwGo" style="border-color:var(--bad);background:var(--bad)">Restore</button>';
+  $('#prwRecPw').focus();
   $('#prwGo').onclick=()=>{
     const recPw=$('#prwRecPw').value;
     if(!recPw){toast('Master Recovery Password is required.',true);return;}
     p.recPw=recPw;
     prwConfirmAndGo();
   };
-  btn.disabled=false;p.busy=false;
 }
 async function prwConfirmAndGo(){
   const p=S.prw;
   const n=prwFlatDocs(p.parsed,p.mode,p.sel).length;
   const warn=p.mode==='full'?(' This will also permanently remove '+p.diff.removed+' live record(s) not in the backup.'):'';
   if(!await ask({title:'Overwrite the real production database?',msg:'This writes '+n+' record(s) into the live Twin Gulf Logbook, after taking an automatic emergency backup first.'+warn+' This cannot be undone except by rolling back that emergency backup.',ok:'Yes, overwrite production'}))return;
-  const b=$('#prwBody');p.busy=true;
-  b.innerHTML='<p id="prwProg">Checking the Master Recovery Password…</p>';
+  p.busy=true;
+  // The master password is checked here, on its own, BEFORE anything else happens (no emergency backup,
+  // no maintenance mode yet). If it's wrong, go back to the diff screen with the server's own message
+  // (which names how many attempts are left) and let it be retyped -- not a full wizard reset. Once this
+  // succeeds, a real job exists server-side and the heavier full-failure handling below takes over, since
+  // from this point on maintenance mode may genuinely be on and need help resuming.
+  let conf;
+  try{ conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel}}); }
+  catch(e){ p.busy=false; prwRenderDiffStep(e.message); return; }
+  const b=$('#prwBody');
+  b.innerHTML='<p id="prwProg">Starting…</p>';
   const prog=t=>{const el=$('#prwProg');if(el)el.textContent=t;};
   try{
-    // This is the FIRST thing that happens after clicking Restore -- the master password is verified here,
-    // before anything else (no emergency backup, no maintenance mode) is touched. A wrong password fails
-    // immediately and nothing has changed yet.
-    const conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel}});
     p.jobId=conf.jobId;p.authToken=conf.authToken;
     prog('Taking an automatic emergency backup of the live data…');
     let done=false;
