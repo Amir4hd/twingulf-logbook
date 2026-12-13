@@ -115,7 +115,11 @@ const LOCKOUT_MS = 15 * 60e3;    // lockout once FAIL_LIMIT is reached
 const EB_BATCH_SIZE = 25;        // emergency-backup (of the LIVE data) batch size -- see comment near ebBatchAppend
 const RB_BATCH_SIZE = 25;        // uploaded restore-source batch size -- same reasoning, see rbBatchAppend
 const UPLOAD_OPEN_TTL_SEC = 2 * 3600;   // an 'upload-start' session that's never finished auto-expires
-const UPLOAD_CLOSED_TTL_SEC = 6 * 3600; // a finished upload lives long enough to survive a slow review+confirm
+// A finished upload needs to survive not just "a slow review+confirm" but the job's ENTIRE run, including
+// however long it spends backing off through temporary failures (see BACKOFF_* / TEMP_ERROR_SAFETY_LIMIT --
+// worst case, tens of hours). 7 days comfortably covers any realistic outage; the data is small (a handful
+// of KV entries per collection) so the extra retention costs nothing on the free tier.
+const UPLOAD_CLOSED_TTL_SEC = 7 * 24 * 3600;
 const AUTO_RETRY_LIMIT = 5;      // consecutive PERMANENT-classified failed ticks before a job stops
                                   // retrying itself and asks a human (see "needs-recovery" above)
 // A genuinely temporary failure (Google's end is briefly overloaded or out of quota, a timeout, a dropped
@@ -662,6 +666,13 @@ async function tickWrite(env, tok, targetProj, job) {
     const batchIdx = Math.floor(job.wcursor.offset / RB_BATCH_SIZE);
     const batchStart = batchIdx * RB_BATCH_SIZE;
     const docsInBatch = await rbBatchRead(env, src.uploadId, cid, batchIdx);
+    if (docsInBatch.length <= (job.wcursor.offset - batchStart)) {
+      // The uploaded source data for this batch isn't there (almost certainly its KV entry expired, or was
+      // never written) -- there is nothing a retry can fix, so this must NOT be left to spin forever
+      // re-reading the same empty batch. No gstatus/httpCode is set, so classifyError treats this as
+      // permanent -- it escalates to needs-recovery (re-uploading the backup is the only way forward).
+      throw new Error('Restore source data for "' + cid + '" is missing or has expired. Start a new restore (re-upload the backup) to continue.');
+    }
     while (budget > 0 && job.wcursor.offset < totalInCol && (job.wcursor.offset - batchStart) < docsInBatch.length) {
       const doc = docsInBatch[job.wcursor.offset - batchStart];
       try { const r = await putDoc(tok, doc, targetProj); job.restored++; if (r.verified) job.verified++; else job.mismatched.push(r.path); }
@@ -689,6 +700,13 @@ async function tickDeleteOrphans(env, tok, targetProj, job) {
   while (budget > 0 && job.delCursor.collIndex < cids.length) {
     const cid = cids[job.delCursor.collIndex];
     const srcPaths = new Set(await rbPathsRead(env, src.uploadId, cid));
+    // If this collection genuinely had uploaded documents but the source paths come back empty, the KV
+    // data has expired (or was never written) -- treating that as "nothing survived, so delete everything"
+    // would be a real data-loss bug, not a safe default. Refuse instead: this needs a human (re-upload and
+    // restart), exactly like the matching guard in tickWrite.
+    if ((src.counts && src.counts[cid] > 0) && srcPaths.size === 0) {
+      throw new Error('Restore source data for "' + cid + '" is missing or has expired -- refusing to delete its records. Start a new restore (re-upload the backup) to continue.');
+    }
     const page = await listOnePage(tok, targetProj, cid, job.delCursor.pageToken || undefined);
     for (const d of page.documents) {
       if (budget <= 0) break;
