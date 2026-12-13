@@ -2,14 +2,17 @@ name = "twingulf-logbook-restore-driver"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
-# Ticks every minute (the minimum Cron Trigger granularity Cloudflare allows), always -- unlike
-# drive-backup-worker's nightly window, a stalled restore or rollback needs to keep being nudged forward
-# at any hour, since maintenance mode is on and blocking normal use of the Logbook for the whole time it's
-# active. A tick costs nothing when there's no restore job in progress (runAutoTick in restore.js returns
-# immediately for phase 'done'/'needs-recovery'/no job at all) -- see restore.js's file-level comment for
-# the full design.
+# Ticks every 5 minutes, always -- unlike drive-backup-worker's nightly window, a stalled restore or
+# rollback needs to keep being nudged forward at any hour, since maintenance mode is on and blocking normal
+# use of the Logbook for the whole time it's active. A tick is cheap but not free: even when there's no
+# restore job in progress (the normal state on all but a handful of days), checking still costs one
+# Cloudflare KV read (restore.js has to look before it can know there's nothing to do). 5 minutes instead
+# of the minimum 1-minute granularity cuts that idle cost 5x (about 288 reads/day instead of ~1,440) while
+# still keeping an active restore's progress within a few minutes of real-time, which is all the original
+# requirement ("continues even unattended") ever called for -- reliability doesn't depend on tick speed,
+# only on eventually ticking again.
 [triggers]
-crons = ["*/1 * * * *"]
+crons = ["*/5 * * * *"]
 
 # Secrets needed (wrangler secret put NAME, or dashboard: this Worker -> Settings -> Variables and Secrets):
 #   RESTORE_AUTOMATION_TOKEN -- MUST be the exact same value as the Cloudflare Pages secret of the same

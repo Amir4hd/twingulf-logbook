@@ -31,12 +31,13 @@
        work (same per-tick budget as the existing backup-tick/write/rollback-tick actions) and can be
        called two ways: (1) by the wizard itself, authenticated the normal admin+job way, so the UI stays
        responsive and shows live progress while it's open; (2) by a separate Cloudflare Worker
-       (restore-driver-worker/, a sibling to drive-backup-worker/) on a Cron Trigger every minute,
-       authenticated instead by a shared secret (RESTORE_AUTOMATION_TOKEN) since a cron has no browser
-       session to present. Both call sites run the exact same server-side logic -- the cron caller isn't a
-       lesser or different path, it's the SAME engine, which is what makes "closes the browser / loses
-       internet / PC turns off" harmless: the cron keeps calling auto-tick once a minute regardless, and
-       picks up from the job's own saved cursor every time.
+       (restore-driver-worker/, a sibling to drive-backup-worker/) on a Cron Trigger every 5 minutes (chosen
+       to bound idle Cloudflare KV usage -- see that Worker's wrangler.toml -- while still well within what
+       "continues even unattended" requires), authenticated instead by a shared secret
+       (RESTORE_AUTOMATION_TOKEN) since a cron has no browser session to present. Both call sites run the
+       exact same server-side logic -- the cron caller isn't a lesser or different path, it's the SAME
+       engine, which is what makes "closes the browser / loses internet / PC turns off" harmless: the cron
+       keeps calling auto-tick regardless, and picks up from the job's own saved cursor every time.
      - A failed tick does not stop the job -- the job's progress fields are only ever saved AFTER a tick
        succeeds, so a failure simply leaves the cursor where it was and the very next tick (the wizard's own
        loop, or the next cron minute) retries the exact same spot. What happens next depends on WHAT failed
@@ -550,6 +551,22 @@ async function rbPathsAppend(env, uploadId, cid, newPaths) {
 async function rbPathsRead(env, uploadId, cid) {
   return (await env.RESTORE_KV.get('rb:paths:' + uploadId + ':' + cid, { type: 'json' })) || [];
 }
+// The one gate every destructive (deleteOrphans) step goes through: for every collection this restore
+// touches, the number of uploaded paths we can still read back must exactly match what was uploaded.
+// Anything else -- zero (expired/never written), or a nonzero count that's merely short (a partially
+// expired or corrupted entry) -- is treated identically: not safe to use as "what should survive",
+// so nothing in that collection may be deleted. Used both once up front, before 'deleting' is ever
+// entered, and again on every tick of the deleting phase itself (a long-running delete could, in an
+// extreme case, still outlast the retained window).
+async function validateSourceComplete(env, src) {
+  const bad = [];
+  for (const cid of src.collections) {
+    const expected = (src.counts && src.counts[cid]) || 0;
+    const have = (await rbPathsRead(env, src.uploadId, cid)).length;
+    if (expected > 0 && have !== expected) bad.push(cid + ' (expected ' + expected + ', have ' + have + ')');
+  }
+  return { ok: bad.length === 0, bad };
+}
 async function rbMetaGet(env, uploadId) { return env.RESTORE_KV.get('rb:meta:' + uploadId, { type: 'json' }); }
 async function rbMetaClear(env, source) {
   if (!source || !Array.isArray(source.collections)) return;
@@ -666,12 +683,14 @@ async function tickWrite(env, tok, targetProj, job) {
     const batchIdx = Math.floor(job.wcursor.offset / RB_BATCH_SIZE);
     const batchStart = batchIdx * RB_BATCH_SIZE;
     const docsInBatch = await rbBatchRead(env, src.uploadId, cid, batchIdx);
-    if (docsInBatch.length <= (job.wcursor.offset - batchStart)) {
-      // The uploaded source data for this batch isn't there (almost certainly its KV entry expired, or was
-      // never written) -- there is nothing a retry can fix, so this must NOT be left to spin forever
-      // re-reading the same empty batch. No gstatus/httpCode is set, so classifyError treats this as
-      // permanent -- it escalates to needs-recovery (re-uploading the backup is the only way forward).
-      throw new Error('Restore source data for "' + cid + '" is missing or has expired. Start a new restore (re-upload the backup) to continue.');
+    const expectedBatchSize = Math.min(RB_BATCH_SIZE, totalInCol - batchStart);
+    if (docsInBatch.length !== expectedBatchSize) {
+      // The uploaded source data for this batch is missing, expired, or short (a partial/corrupted entry)
+      // -- there is nothing a retry can fix, so this must NOT be left to spin forever re-reading the same
+      // incomplete batch, nor silently write fewer records than the backup actually contained. No
+      // gstatus/httpCode is set, so classifyError treats this as permanent -- it escalates to needs-recovery
+      // (re-uploading the backup is the only way forward).
+      throw new Error('Restore source data for "' + cid + '" is missing or incomplete (expected ' + expectedBatchSize + ' records in this batch, have ' + docsInBatch.length + '). Start a new restore (re-upload the backup) to continue.');
     }
     while (budget > 0 && job.wcursor.offset < totalInCol && (job.wcursor.offset - batchStart) < docsInBatch.length) {
       const doc = docsInBatch[job.wcursor.offset - batchStart];
@@ -683,6 +702,12 @@ async function tickWrite(env, tok, targetProj, job) {
   const doneWriting = job.wcursor.collIndex >= cids.length;
   if (doneWriting) {
     if (job.deleteOrphans && job.scope && job.scope.mode === 'full') {
+      // One full, upfront check across every collection before the destructive phase is ever entered --
+      // better to catch a problem here and stay in 'running' (nothing deleted yet) than to discover it
+      // partway through deleting, by which point some collections would already have been cleaned up and
+      // others not. See validateSourceComplete.
+      const check = await validateSourceComplete(env, src);
+      if (!check.ok) throw new Error('Cannot safely delete orphaned records -- restore source data is incomplete for: ' + check.bad.join(', ') + '. Start a new restore (re-upload the backup) to continue.');
       job.phase = 'deleting';
     } else {
       job.phase = 'done';
@@ -699,14 +724,17 @@ async function tickDeleteOrphans(env, tok, targetProj, job) {
   let budget = BATCH_LIMIT;
   while (budget > 0 && job.delCursor.collIndex < cids.length) {
     const cid = cids[job.delCursor.collIndex];
-    const srcPaths = new Set(await rbPathsRead(env, src.uploadId, cid));
-    // If this collection genuinely had uploaded documents but the source paths come back empty, the KV
-    // data has expired (or was never written) -- treating that as "nothing survived, so delete everything"
-    // would be a real data-loss bug, not a safe default. Refuse instead: this needs a human (re-upload and
-    // restart), exactly like the matching guard in tickWrite.
-    if ((src.counts && src.counts[cid] > 0) && srcPaths.size === 0) {
-      throw new Error('Restore source data for "' + cid + '" is missing or has expired -- refusing to delete its records. Start a new restore (re-upload the backup) to continue.');
+    const srcPathsArr = await rbPathsRead(env, src.uploadId, cid);
+    // Checked again on every tick, not just once up front (see validateSourceComplete at the 'deleting'
+    // entry point): a long-running delete could in principle still outlast the retained window. Any
+    // mismatch -- empty (expired/never written) OR merely short (partial loss/corruption) -- is treated
+    // identically: not safe to treat as "what should survive", so nothing here gets deleted. This needs a
+    // human (re-upload and restart), not a silent "delete everything that doesn't match."
+    const expectedInCol = (src.counts && src.counts[cid]) || 0;
+    if (expectedInCol > 0 && srcPathsArr.length !== expectedInCol) {
+      throw new Error('Restore source data for "' + cid + '" is incomplete (expected ' + expectedInCol + ', have ' + srcPathsArr.length + ') -- refusing to delete its records. Start a new restore (re-upload the backup) to continue.');
     }
+    const srcPaths = new Set(srcPathsArr);
     const page = await listOnePage(tok, targetProj, cid, job.delCursor.pageToken || undefined);
     for (const d of page.documents) {
       if (budget <= 0) break;
@@ -769,7 +797,7 @@ async function runAutoTick(env, tok, targetProj, job) {
   if (!job) return { idle: true };
   if (job.phase === 'done' || job.phase === 'needs-recovery') return { idle: true, phase: job.phase };
   // Backing off from a temporary failure: no-op, no Firestore calls at all, until the window passes -- see
-  // the BACKOFF_* comment above. The Cron Worker still calls every minute; most of those calls now cost
+  // the BACKOFF_* comment above. The Cron Worker still calls on its regular schedule; most of those calls now cost
   // nothing while a backoff is in effect.
   if (job.nextRetryAt && Date.now() < job.nextRetryAt) return { idle: true, phase: job.phase, backoffUntil: job.nextRetryAt };
   let lockToken;
