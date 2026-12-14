@@ -59,6 +59,17 @@
        every tick also mirrors a small summary into config/restoreProgress, an ordinary Firestore doc read
        the same way config/maintenanceMode already is -- no admin-gated API call needed just to see "a
        restore is running, 812 of 1311 written".
+     - ALL of the above assumes a failing tick gets the chance to throw and be classified. Found live
+       (Dec 14, against the isolated test project, with a growing data set): an invocation can instead
+       simply never finish -- cut off by the platform partway through, with no exception anywhere in this
+       file ever seeing it -- which left the job silently re-renewing its own lock forever, looking exactly
+       like healthy progress. STALL_TIMEOUT_MS / progressFingerprint (near runAutoTick) is the fix: if the
+       job is found sitting at the identical cursor position it was at last time, for too long, that is
+       itself treated as a (temporary) failure and fed through the same classify/backoff/escalate path as
+       any other -- so "stuck with no error" becomes "backed off, visibly, with a reason" instead of
+       "stuck forever, invisibly". PAGES_PER_TICK was also lowered at the same time, to keep each
+       invocation's own synchronous work small regardless of how large the database grows, since that was
+       the apparent trigger.
 
    ONE-TIME SETUP (do this once, in Cloudflare Pages > this project > Settings):
      1. Functions > KV namespace bindings > add: RESTORE_KV = the "RESTORE_KV" namespace (already created).
@@ -109,7 +120,16 @@ const API_KEY = 'AIzaSyDR588NOdXuLijBd3DKv06XY-CwXmAa6vE'; /* public web key, sa
 // subrequests = 30, plus the handful the shared preamble uses (OAuth token exchange, admin check),
 // leaves a comfortable margin under the cap.
 const BATCH_LIMIT = 15;
-const PAGES_PER_TICK = 6;        // Firestore list pages per backup-tick / list-paths call
+// Lowered from 6: a tick that lists this many pages in one invocation also JSON.stringifies and
+// string-concatenates every document on those pages synchronously, in-memory, before its first await
+// back out. On a big, growing collection (hundreds+ docs/page) that synchronous stretch alone can run
+// long enough to risk the platform's own per-invocation execution ceiling -- which, unlike every other
+// failure this file knows how to handle, cuts the invocation off with no exception for any catch block
+// to see, so nothing gets recorded and the job just sits there looking "in progress" forever (see
+// STALL_TIMEOUT_MS below, which exists purely to catch exactly that). Fewer pages per tick keeps each
+// invocation's synchronous work small regardless of how large the database grows -- it just takes a few
+// more (still cheap, still idle-free-while-backed-off) ticks to get through a big collection.
+const PAGES_PER_TICK = 2;        // Firestore list pages per backup-tick / list-paths call
 const AUTH_TTL_MS = 2 * 3600e3;  // a confirmed job's authorization is good for 2 hours of (resumable) work
 const FAIL_LIMIT = 5;            // consecutive wrong recovery-password attempts allowed
 const LOCKOUT_MS = 15 * 60e3;    // lockout once FAIL_LIMIT is reached
@@ -133,6 +153,24 @@ const AUTO_RETRY_LIMIT = 5;      // consecutive PERMANENT-classified failed tick
 const BACKOFF_BASE_MS = 60 * 1000;
 const BACKOFF_MAX_MS = 30 * 60 * 1000;
 const TEMP_ERROR_SAFETY_LIMIT = 50;
+// Every failure mode above assumes a tick that fails gets the chance to throw, so runAutoTick's own
+// catch block can classify it, back off, and -- eventually -- escalate to a human. That assumption can
+// be wrong: a Cloudflare Worker invocation that runs too long (too much synchronous work, an upstream
+// call that never settles, anything hitting the platform's own execution ceiling) is simply cut off
+// with no exception raised anywhere in this file. Nothing gets recorded, nothing backs off, and the job
+// just sits there -- its lock keeps getting silently renewed by the next attempt -- looking exactly like
+// healthy, in-progress work to anyone checking 'status', indefinitely, no matter how long that goes on.
+// This is a second, independent safety net for exactly that case, orthogonal to the error-classification
+// one above: before attempting the next unit of work, compare the job's current position (see
+// progressFingerprint) against the position it was sitting at last time this ran. If they match -- no
+// invocation has managed to move it forward -- and they've matched for longer than STALL_TIMEOUT_MS,
+// treat that itself as a (synthetic, isTimeout-tagged) temporary failure and feed it through the exact
+// same recordTickFailure/backoff/escalation path as any other temporary failure, instead of trying the
+// same likely-to-hang-again step again. This makes "silently stuck forever" structurally impossible: the
+// job becomes visibly, honestly backed-off (or eventually needs-recovery) instead -- worst case, a human
+// finds out within TEMP_ERROR_SAFETY_LIMIT cycles of backoff, same ceiling as every other temporary
+// failure, not never.
+const STALL_TIMEOUT_MS = 6 * 60 * 1000;
 
 const json = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
 // Every outbound call (Google OAuth, Firestore) goes through this instead of a bare fetch(), so a slow or
@@ -786,6 +824,17 @@ async function tickRollback(env, tok, targetProj, job) {
   return { done, restored: job.restored, verified: job.verified, mismatched: job.mismatched.length, failed: job.failed.length, progress: job.cursor.chunk + '/' + cids.length };
 }
 
+// A short string naming the exact unit of work a tick is about to attempt -- just the cursor fields the
+// relevant tick function itself advances, nothing else. Two ticks with the same fingerprint mean no
+// invocation has moved the job forward in between them; see STALL_TIMEOUT_MS above for why that matters.
+function progressFingerprint(job) {
+  if (job.kind === 'rollback') return 'rollback:' + job.cursor.chunk + ':' + job.cursor.offset;
+  if (job.phase === 'backup') return 'backup:' + job.ebCollectionIndex + ':' + (job.ebPageToken || '');
+  if (job.phase === 'running') return 'running:' + job.wcursor.collIndex + ':' + job.wcursor.offset;
+  if (job.phase === 'deleting') return 'deleting:' + job.delCursor.collIndex + ':' + (job.delCursor.pageToken || '');
+  return job.phase;
+}
+
 // The single entry point both the wizard's own polling AND the Cron Worker call. One call = one small,
 // bounded unit of work on whichever job is currently active (this is a single-admin tool -- only one
 // restore or rollback is ever in flight at a time, so there's nothing to disambiguate by caller). A
@@ -805,6 +854,17 @@ async function runAutoTick(env, tok, targetProj, job) {
   catch (e) { return { idle: true, lockBusy: true }; } // another caller is mid-tick right now; routine, nothing to record
   let result;
   try {
+    // See STALL_TIMEOUT_MS: if the step we're about to attempt is the exact same one the job was
+    // already sitting at, and it's been that way too long, a previous attempt almost certainly got cut
+    // off without ever reaching a catch block -- treat that as a temporary failure now rather than
+    // attempting (and risking another silent cutoff on) the same step again.
+    const fp = progressFingerprint(job);
+    if (job.stallFingerprint === fp && job.stallSince && (Date.now() - job.stallSince) >= STALL_TIMEOUT_MS) {
+      const stuckErr = new Error('This step has not completed in over ' + Math.round(STALL_TIMEOUT_MS / 60000) + ' minutes across repeated attempts -- a previous attempt was likely cut short before it could record why. Treating this as temporary and backing off.');
+      stuckErr.isTimeout = true;
+      throw stuckErr;
+    }
+    if (job.stallFingerprint !== fp) { job.stallFingerprint = fp; job.stallSince = Date.now(); }
     if (job.kind === 'rollback') result = await tickRollback(env, tok, targetProj, job);
     else if (job.phase === 'backup') result = await tickBackup(env, tok, targetProj, job);
     else if (job.phase === 'running') result = await tickWrite(env, tok, targetProj, job);
@@ -986,7 +1046,7 @@ export async function onRequestPost({ request, env }) {
         if (!meta) return json(409, { error: 'There is no emergency backup to roll back to yet (one is taken automatically at the start of every restore).' });
         const job = { id: crypto.randomUUID(), kind: 'rollback', phase: 'running', authToken: crypto.randomUUID(), authExpiresAt: Date.now() + AUTH_TTL_MS,
           createdAt: new Date().toISOString(), createdBy: uid, cursor: { chunk: 0, offset: 0 }, restored: 0, verified: 0, mismatched: [], failed: [], total: meta.totalDocuments || 0,
-          consecutiveErrors: 0, lastError: null };
+          consecutiveErrors: 0, lastError: null, stallFingerprint: null, stallSince: 0 };
         await saveJob(env, job);
         await setMaintenance(tok, targetProj, true, job.id);
         await mirrorProgress(tok, targetProj, job);
@@ -1010,7 +1070,7 @@ export async function onRequestPost({ request, env }) {
         ebCollections: null, ebCollectionIndex: 0, ebPageToken: null, ebCounts: {}, ebTotal: 0,
         wcursor: { collIndex: 0, offset: 0 }, delCursor: { collIndex: 0, pageToken: null },
         restored: 0, verified: 0, mismatched: [], failed: [], deleted: 0,
-        consecutiveErrors: 0, lastError: null };
+        consecutiveErrors: 0, lastError: null, stallFingerprint: null, stallSince: 0 };
       await saveJob(env, job);
       await mirrorProgress(tok, targetProj, job);
       return json(200, { jobId: job.id, authToken: job.authToken, total: sourceTotal });
@@ -1073,6 +1133,10 @@ export async function onRequestPost({ request, env }) {
       job.phaseBeforeRecovery = null;
       job.consecutiveErrors = 0; job.tempErrorStreak = 0; job.nextRetryAt = 0;
       job.lastError = null; job.lastErrorDetail = null; job.lastErrorClass = null;
+      // A fresh slate for the stall watchdog too -- otherwise a resume lands right back on the exact
+      // position it was already stuck at, with a long-stale stallSince, and could re-trip the stall
+      // check on the very next tick instead of giving the resumed job a real attempt.
+      job.stallFingerprint = null; job.stallSince = 0;
       await saveJob(env, job);
       await mirrorProgress(tok, targetProj, job);
       return json(200, { ok: true, phase: job.phase });
