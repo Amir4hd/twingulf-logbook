@@ -1022,9 +1022,12 @@ export async function onRequestPost({ request, env }) {
       // wrong even after a job finishes or is cleaned up -- see appendErrorLog.
       let errorLog = [];
       try { errorLog = (await kv.get('restoreErrorLog', { type: 'json' })) || []; } catch (e) { /* best-effort */ }
-      if (!job) return json(200, { job: null, errorLog });
+      // Read-only, for the Backup & Restore page to show at a glance -- no restore logic depends on this
+      // value being surfaced; the actual kill switch (see the 'confirm' action) checks the env var directly.
+      const productionRestoreEnabled = String(env.RESTORE_PRODUCTION_ENABLED || '').trim() === 'true';
+      if (!job) return json(200, { job: null, errorLog, productionRestoreEnabled });
       const { authToken, ...safe } = job; // eslint-disable-line no-unused-vars
-      return json(200, { job: safe, errorLog });
+      return json(200, { job: safe, errorLog, productionRestoreEnabled });
     }
 
     // Kept for backward compatibility / a manual "do this one step now" nudge from the wizard while it's

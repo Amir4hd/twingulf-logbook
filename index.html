@@ -5673,7 +5673,7 @@ function setupBody(){
   if(sec==='ck')return menu+ckSetupHTML()+'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save cooking test</button></div>';
   if(sec==='ops')return menu+'<div id="opHost"></div>'+(S.opsView==='hist'?'':'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save operators</button></div>');
   if(sec==='acct')return menu+'<div id="acctHost"></div><div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save account passwords</button></div>';
-  if(sec==='backup')return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Manual backups, and the automatic nightly Google Drive backup.</p></div></header></section>'+backupCardHTML()+driveBackupCardHTML()+productionRestoreCardHTML();
+  if(sec==='backup'){loadProdRestoreStatus();return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Keeping your data safe, and recovering it if something goes wrong.</p></div></header></section>'+driveBackupCardHTML()+manualBackupCardHTML()+testRestoreCardHTML()+productionRestoreCardHTML();}
   const a=c.areas.find(x=>x.id===sec);
   if(a)return menu+'<section class="card scard" data-area="'+esc(a.id)+'"><header class="shead"><div class="sic" aria-hidden="true">'+setIco((SET_CATS.find(k=>k[2].indexOf(a.id)>=0)||[0,'other'])[1])+'</div><div><h2>'+esc(a.name)+'</h2><p class="muted">Limits that are blank are not checked. “Σ” marks a reading that is a total for the hour (packs, kg) and is added up into daily totals. Type the normal min and max for each reading and the app will flag values outside them.</p></div></header>'+
     '<div class="prow h"><span>Reading</span><span>Group</span><span>Unit</span><span>Min</span><span>Max</span><span>Σ</span></div><div class="plist">'+a.params.filter(p=>!(String(a.id).indexOf('pack_')===0&&WIN_IDS.indexOf(p.id)>=0)).map(paramRow).join('')+'</div>'+
@@ -5715,15 +5715,18 @@ function clearCardHTML(){
    '</div><div class="row"><button type="button" class="btn big" id="sClear" style="border-color:var(--bad);color:var(--bad)">Clear selected data…</button></div><p class="muted small" id="clrMsg"></p></section>';
 }
 function lastBackupInfo(){try{return JSON.parse(localStorage.getItem('plant.lastBackup')||'null');}catch(e){return null;}}
-function backupCardHTML(){
+function manualBackupCardHTML(){
   if(!adminEff())return '';
   const b=lastBackupInfo()||{};
   const last=b.at?('Last backup from this device: '+dlbl(b.at)+' by '+esc(b.by||'?')+' · '+(b.docs||0)+' records.'):'No backup has been downloaded from this device yet.';
-  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Backup &amp; recovery</h2><p class="muted small">Download the factory\'s data (readings, jobs, messages, setup, accounts) as one file. Keep it somewhere safe, such as your computer or a drive. Do this regularly, and check now and then that a file still opens and restores correctly.</p>'+
+  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Manual backup</h2><p class="muted small">Download all factory data as one file, to keep somewhere safe.</p>'+
    '<p class="muted small" id="bkStatus" style="font-weight:600">'+esc(last)+'</p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn pri big" id="sBackupDl">Download backup now</button></div><p class="muted small" id="bkDlMsg"></p>'+
-   '<h3 class="sgh" style="margin-top:18px">Restore from backup (test project only)</h3><p class="muted small">Choose a backup file downloaded earlier. This writes the records into a separate, <b>non-production</b> Firebase project set up for this (see the comment at the top of functions/api/backup-restore.js) — never into this live factory database. Use it to check that a backup is actually good, by opening a throwaway copy of the app pointed at that test project afterwards. Recovering the real production database is a deliberate, manual procedure (see RECOVERY.md), not a button in this screen.</p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="sBackupFile" accept="application/json,.json" style="max-width:260px"><button type="button" class="btn big" id="sBackupGo">Restore to test project…</button></div><p class="muted small" id="bkRsMsg"></p></section>';
+   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn pri big" id="sBackupDl">Download backup now</button></div><p class="muted small" id="bkDlMsg"></p></section>';
+}
+function testRestoreCardHTML(){
+  if(!adminEff())return '';
+  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Test restore</h2><p class="muted small">Check that a backup file is good by restoring it into a separate practice copy. <b>This never changes the real factory data.</b></p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="sBackupFile" accept="application/json,.json" style="max-width:260px"><button type="button" class="btn big" id="sBackupGo">Restore to test copy…</button></div><p class="muted small" id="bkRsMsg"></p></section>';
 }
 async function downloadBackup(){
   if(!adminEff()){toast('Only the admin can download a backup.',true);return;}
@@ -5839,7 +5842,7 @@ function fmtBytes(n){
 }
 function driveBackupCardHTML(){
   if(!adminEff())return '';
-  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Google Drive automatic backup</h2><p class="muted small">Runs on its own every night, independent of this device, this browser, this Claude account or Claude subscription. Keeps the last 30 daily copies, the last 12 monthly copies, and one copy a year forever, in a "Twin Gulf Logbook Backups" folder in Google Drive. The manual backup button above still works as before.</p><div id="driveBkBody" class="muted small" style="line-height:1.7">Loading…</div></section>';
+  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Automatic Google Drive backup</h2><p class="muted small">Runs on its own every night. Keeps the last 30 daily copies, the last 12 monthly copies, and one copy a year forever, in a "Twin Gulf Logbook Backups" folder in Google Drive.</p><div id="driveBkBody" class="muted small" style="line-height:1.7">Loading…</div></section>';
 }
 function paintDriveBackup(){
   const el=$('#driveBkBody');if(!el)return;
@@ -5909,9 +5912,20 @@ async function mlResume(){
    functions/api/restore.js for the server side and RECOVERY.md for the Master Recovery Password. */
 function productionRestoreCardHTML(){
   if(!adminEff())return '';
-  return '<section class="card" style="border-left:6px solid var(--bad);margin-top:20px"><h2>Production Restore</h2>'+
-   '<p class="muted small">Restores the real factory database from a backup. Needs your admin password <b>and</b> a separate Master Recovery Password known only to you. Takes an automatic emergency backup first, locks out other devices while it runs, and verifies every record afterward. This is different from "Restore from backup (test project only)" above, which never touches the real database.</p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn big" id="sProdRestore" style="border-color:var(--bad);color:var(--bad)">Open Production Restore…</button><button type="button" class="btn" id="sProdRollback">Roll back last restore…</button></div></section>';
+  return '<section class="card" style="border-left:6px solid var(--bad);margin-top:20px"><h2>Production restore</h2>'+
+   '<p class="muted small">Restores the real factory database from a backup. Needs your admin password <b>and</b> a separate Master Recovery Password known only to you. Takes an automatic emergency backup first, locks out other devices while it runs, and verifies every record afterward.</p>'+
+   '<p class="muted small" style="font-weight:600">Production restoration is currently: <span id="prodRestoreStat">checking…</span></p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn big" id="sProdRestore" style="border-color:var(--bad);color:var(--bad)">Restore…</button><button type="button" class="btn" id="sProdRollback">Roll back…</button></div></section>';
+}
+function loadProdRestoreStatus(){
+  if(!adminEff())return;
+  if(!S.user||typeof S.user.restoreCall!=='function')return;
+  S.user.restoreCall({action:'status'}).then(r=>{
+    const el=$('#prodRestoreStat');if(!el)return;
+    const on=!!r.productionRestoreEnabled;
+    el.textContent=on?'Enabled':'Disabled';
+    el.style.color=on?'var(--bad)':'var(--ok)';
+  }).catch(()=>{const el=$('#prodRestoreStat');if(el)el.textContent='Unknown';});
 }
 function prwClose(){const w=$('#prwOvl');if(w)w.remove();document.removeEventListener('keydown',prwEsc);S.prw=null;}
 function prwEsc(e){if(e.key==='Escape'&&!(S.prw&&S.prw.busy))prwClose();}
@@ -6089,7 +6103,7 @@ async function prwConfirmAndGo(){
     prog('Maintenance mode is on. The server is now driving the rest of this automatically — you may close this window at any point from here on.');
     await prwDriveLoop(p,b,prog);
   }catch(e){
-    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…", the maintenance screen\'s recovery buttons, or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
+    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back…" or the maintenance screen\'s recovery buttons.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
     $('#prwDone2').onclick=prwClose;
     p.busy=false;
   }
@@ -6149,7 +6163,7 @@ async function prwDriveLoop(p,b,prog){
     $('#prwDone').onclick=prwClose;
     toast(ok?'Production restore complete.':'Production restore finished with issues — see the summary.',!ok);
   }catch(e){
-    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back last restore…", the maintenance screen\'s recovery buttons, or contact Claude for help resuming.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
+    b.innerHTML='<p style="color:var(--bad)">'+esc(e.message)+'</p><p class="muted small">If maintenance mode is still on, use "Roll back…" or the maintenance screen\'s recovery buttons.</p><div class="row" style="margin-top:10px"><button type="button" class="btn pri big" id="prwDone2">Close</button></div>';
     $('#prwDone2').onclick=prwClose;
   }
   p.busy=false;
