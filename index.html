@@ -6098,7 +6098,15 @@ async function prwConfirmAndGo(){
     // mode may genuinely be on and need help resuming.
     let conf;
     try{ conf=await S.user.restoreCall({action:'confirm',recoveryPassword:p.recPw,scope:{mode:p.mode,collections:p.sel},uploadId,deleteOrphans:!!p.deleteOrphans}); }
-    catch(e){ p.busy=false; prwRenderDiffStep(e.message); return; }
+    // 'confirm' can fail AFTER the upload above already replaced #prwBody's content with the "Uploading…"
+    // progress message -- which destroys the #prwDiff container prwRenderDiffStep expects (it only fills
+    // that sub-container, it doesn't rebuild step 3's shell around it). Re-render step 3's shell first
+    // (cheap -- it only touches the DOM, not p.diff/p.parsed/p.mode/p.sel, which are all still intact) so
+    // #prwDiff exists again before filling it in with the error. Without this, any 'confirm' failure here
+    // (wrong Master Recovery Password, a lockout, a stale upload, etc.) crashed with "Cannot set properties
+    // of null (setting 'innerHTML')" instead of showing the real error -- found during the Dec 15 personal
+    // acceptance test.
+    catch(e){ p.busy=false; prwRenderStep(); prwRenderDiffStep(e.message); return; }
     p.jobId=conf.jobId;p.authToken=conf.authToken;p.jobTotal=conf.total||n;
     prog('Maintenance mode is on. The server is now driving the rest of this automatically — you may close this window at any point from here on.');
     await prwDriveLoop(p,b,prog);
