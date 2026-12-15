@@ -70,6 +70,18 @@
        "stuck forever, invisibly". PAGES_PER_TICK was also lowered at the same time, to keep each
        invocation's own synchronous work small regardless of how large the database grows, since that was
        the apparent trigger.
+     - Found live (Dec 15, during a rollback test, against the isolated test project): even with the stall
+       watchdog above, a backup-tick whose Firestore calls simply ran long -- not cut off, just slow, on the
+       project's two largest collections -- could still let its lock expire and a SECOND invocation start
+       before the first finished. Both invocations then appended their own copy of the same page of
+       documents to the same eb:batch:<cid>:<n> KV key (a plain read-modify-write, not a compare-and-swap --
+       see ebBatchAppend), producing a corrupted, duplicated batch that failed to parse (and so safely
+       refused to be used) the next time it was read back during a restore or rollback. No live Firestore
+       data was ever affected -- only this temporary staging copy -- and the corruption was always
+       self-detecting (a missing separator at the duplication boundary always breaks JSON.parse), so this
+       was a reliability/wasted-retry problem, not a silent-corruption one. Fixed by re-checking the lock in
+       tickBackup immediately before its KV writes (after the slow Firestore calls, not just at the very end
+       of runAutoTick as before) -- see the comment right above that check.
 
    ONE-TIME SETUP (do this once, in Cloudflare Pages > this project > Settings):
      1. Functions > KV namespace bindings > add: RESTORE_KV = the "RESTORE_KV" namespace (already created).
@@ -664,7 +676,7 @@ async function clearProgress(tok, targetProj) {
    these actually runs, so there is exactly one place that implements "only persist progress after a tick
    genuinely finishes". ---------- */
 
-async function tickBackup(env, tok, targetProj, job) {
+async function tickBackup(env, tok, targetProj, job, lockToken) {
   const kv = env.RESTORE_KV;
   const piecesByBatch = {};
   const push = (cid, batchIdx, text) => {
@@ -697,6 +709,23 @@ async function tickBackup(env, tok, targetProj, job) {
     else { job.ebCollectionIndex++; job.ebPageToken = null; }
   }
   const finishedCollecting = job.ebCollectionIndex >= job.ebCollections.length;
+  // The Firestore calls above (listOnePage, possibly several per tick) are the slow, variable-latency part
+  // of this function -- slow enough that, under load, they can occasionally run long enough for this
+  // invocation's lock to expire and a SECOND invocation to acquire it and start its own tick before this
+  // one finishes. Both would then reach this point and both would append to eb:batch KV keys: the KV
+  // append below is a plain read-modify-write (see ebBatchAppend's comment), not a compare-and-swap, so
+  // two concurrent appends to the SAME batch key silently produce a corrupted (duplicated, comma-less)
+  // value -- caught only later, as an unreadable batch, when that batch is eventually read back during a
+  // restore or rollback (see RECOVERY.md / the Dec 15 incident this comment was added for). Re-checking the
+  // lock HERE, immediately before the writes and after the slow network calls, shrinks the unsafe window
+  // down to just the handful of fast KV operations below, instead of the whole Firestore round-trip --
+  // if the lock was already lost by this point, skip the writes entirely and let the invocation that
+  // actually still holds the lock be the only one to persist anything for this batch.
+  if (lockToken && !(await stillHoldsLock(env, lockToken))) {
+    const e = new Error('superseded');
+    e.isSuperseded = true;
+    throw e;
+  }
   for (const cid of Object.keys(piecesByBatch)) {
     for (const batchIdx of Object.keys(piecesByBatch[cid])) {
       await ebBatchAppend(env, cid, batchIdx, piecesByBatch[cid][batchIdx].join(''));
@@ -866,13 +895,17 @@ async function runAutoTick(env, tok, targetProj, job) {
     }
     if (job.stallFingerprint !== fp) { job.stallFingerprint = fp; job.stallSince = Date.now(); }
     if (job.kind === 'rollback') result = await tickRollback(env, tok, targetProj, job);
-    else if (job.phase === 'backup') result = await tickBackup(env, tok, targetProj, job);
+    else if (job.phase === 'backup') result = await tickBackup(env, tok, targetProj, job, lockToken);
     else if (job.phase === 'running') result = await tickWrite(env, tok, targetProj, job);
     else if (job.phase === 'deleting') result = await tickDeleteOrphans(env, tok, targetProj, job);
     else result = { done: true };
     job.consecutiveErrors = 0; job.tempErrorStreak = 0; job.nextRetryAt = 0;
     job.lastError = null; job.lastErrorDetail = null; job.lastErrorClass = null;
   } catch (e) {
+    // A lock lost mid-tick (see tickBackup's own comment on this) is routine concurrent-caller overlap,
+    // exactly like the lockBusy case above on acquiring -- not a real failure, so it must NOT count toward
+    // consecutiveErrors/tempErrorStreak or appear in the durable error log alongside actual failures.
+    if (e && e.isSuperseded) return { idle: true, superseded: true };
     const outcome = await recordTickFailure(env, job, e);
     if (!(await stillHoldsLock(env, lockToken))) return { error: 'superseded' };
     job.lockedUntil = 0; job.lockToken = null;
