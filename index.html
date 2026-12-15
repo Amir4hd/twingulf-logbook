@@ -447,6 +447,36 @@ details.d>summary{cursor:pointer;font:600 20px var(--f-d);text-transform:upperca
 .prsheet table.prl tbody td{height:22px}
 #prRoot{display:none}
 @media print{html,body{background:#fff!important;height:auto!important;min-height:0!important;margin:0!important;padding:0!important;overflow:visible!important}body>*:not(#prRoot){display:none!important}#prRoot{display:block!important}#prRoot .prsheet{zoom:1;width:100%;box-shadow:none;margin:0;padding:0;break-after:page;page-break-after:always}#prRoot .prsheet:last-child{break-after:auto;page-break-after:auto}#prRoot table{page-break-inside:avoid}#prRoot .prsheet td.x,#prRoot .prsheet tr.pg td,#prRoot .prsheet th.bnd,#prRoot .prsheet h2.prs{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+
+/* ---------- Backup & restore page (Setup -> Backup and restore): compact dashboard layout.
+   Visual only -- every id referenced by existing JS (downloadBackup, restoreBackupFlow,
+   openRestoreWizard, prwRollback, loadProdRestoreStatus, paintDriveBackup, ...) is unchanged. ---------- */
+.bktiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 18px}
+@media (max-width:700px){.bktiles{grid-template-columns:1fr}}
+.bktile{display:flex;align-items:center;gap:11px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:11px 13px}
+.bktile .bkic{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;background:var(--accentbg);color:var(--accent)}
+.bktile .bkic.ok{background:var(--okbg);color:var(--ok)}
+.bktile .bkic.bad{background:var(--badbg);color:var(--bad)}
+.bktile .bkv{font-size:17px;font-weight:700;line-height:1.15}
+.bktile .bkl{color:var(--mut);font-size:11px;margin-top:1px}
+.bkcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-top:14px}
+.bkcard h2{font-size:14.5px;display:flex;align-items:center;gap:8px;margin:0 0 6px}
+.bkretain{display:flex;gap:18px;flex-wrap:wrap;margin:10px 0}
+.bkretain .bkrn{text-align:center}
+.bkretain b{display:block;font-size:17px;line-height:1.1}
+.bkretain small{display:block;color:var(--mut);font-size:10px;text-transform:uppercase;letter-spacing:.05em;margin-top:2px}
+details.bkdet{margin-top:10px}
+details.bkdet summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:12.5px;list-style:none;display:inline-flex;align-items:center;gap:5px}
+details.bkdet summary::-webkit-details-marker{display:none}
+details.bkdet summary::before{content:'›';display:inline-block;transition:transform .15s;font-size:15px}
+details.bkdet[open] summary::before{transform:rotate(90deg)}
+details.bkdet .bkdetbody{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:13px;color:var(--mut);line-height:1.8}
+.bkpair{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+@media (max-width:760px){.bkpair{grid-template-columns:1fr}}
+.bkpair .bkcard{margin-top:0;display:flex;flex-direction:column}
+.bkpair .bkcard .bkfoot{margin-top:auto;padding-top:10px}
+.bkemerg{margin-top:14px;border:1px solid var(--bad);background:var(--badbg);border-radius:14px;padding:14px 16px}
+.bkemerg h2{color:var(--bad)}
 </style>
 
 <div id="top"></div>
@@ -5673,7 +5703,7 @@ function setupBody(){
   if(sec==='ck')return menu+ckSetupHTML()+'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save cooking test</button></div>';
   if(sec==='ops')return menu+'<div id="opHost"></div>'+(S.opsView==='hist'?'':'<div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save operators</button></div>');
   if(sec==='acct')return menu+'<div id="acctHost"></div><div class="row" style="margin-top:12px"><button class="btn pri big" id="sSave">Save account passwords</button></div>';
-  if(sec==='backup'){loadProdRestoreStatus();return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Keeping your data safe, and recovering it if something goes wrong.</p></div></header></section>'+driveBackupCardHTML()+manualBackupCardHTML()+testRestoreCardHTML()+productionRestoreCardHTML();}
+  if(sec==='backup'){loadProdRestoreStatus();return menu+'<section class="card scard"><header class="shead"><div class="sic" aria-hidden="true">'+setIco('backup')+'</div><div><h2>Backup and restore</h2><p class="muted">Keeping your data safe, and recovering it if something goes wrong.</p></div></header>'+backupSummaryTilesHTML()+'</section>'+driveBackupCardHTML()+'<div class="bkpair">'+manualBackupCardHTML()+testRestoreCardHTML()+'</div>'+productionRestoreCardHTML();}
   const a=c.areas.find(x=>x.id===sec);
   if(a)return menu+'<section class="card scard" data-area="'+esc(a.id)+'"><header class="shead"><div class="sic" aria-hidden="true">'+setIco((SET_CATS.find(k=>k[2].indexOf(a.id)>=0)||[0,'other'])[1])+'</div><div><h2>'+esc(a.name)+'</h2><p class="muted">Limits that are blank are not checked. “Σ” marks a reading that is a total for the hour (packs, kg) and is added up into daily totals. Type the normal min and max for each reading and the app will flag values outside them.</p></div></header>'+
     '<div class="prow h"><span>Reading</span><span>Group</span><span>Unit</span><span>Min</span><span>Max</span><span>Σ</span></div><div class="plist">'+a.params.filter(p=>!(String(a.id).indexOf('pack_')===0&&WIN_IDS.indexOf(p.id)>=0)).map(paramRow).join('')+'</div>'+
@@ -5719,14 +5749,14 @@ function manualBackupCardHTML(){
   if(!adminEff())return '';
   const b=lastBackupInfo()||{};
   const last=b.at?('Last backup from this device: '+dlbl(b.at)+' by '+esc(b.by||'?')+' · '+(b.docs||0)+' records.'):'No backup has been downloaded from this device yet.';
-  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Manual backup</h2><p class="muted small">Download all factory data as one file, to keep somewhere safe.</p>'+
-   '<p class="muted small" id="bkStatus" style="font-weight:600">'+esc(last)+'</p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn pri big" id="sBackupDl">Download backup now</button></div><p class="muted small" id="bkDlMsg"></p></section>';
+  return '<section class="bkcard" style="border-left:4px solid var(--ok)"><h2><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m0 0l-4-4m4 4l4-4M5 21h14"/></svg> Manual backup</h2><p class="muted small" style="margin:0 0 8px">Download all factory data as one file, to keep somewhere safe.</p>'+
+   '<p class="muted small" id="bkStatus" style="font-weight:600;margin:0 0 8px">'+esc(last)+'</p>'+
+   '<div class="bkfoot"><div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn pri sm" id="sBackupDl">Download backup now</button></div><p class="muted small" id="bkDlMsg"></p></div></section>';
 }
 function testRestoreCardHTML(){
   if(!adminEff())return '';
-  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Test restore</h2><p class="muted small">Check that a backup file is good by restoring it into a separate practice copy. <b>This never changes the real factory data.</b></p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="sBackupFile" accept="application/json,.json" style="max-width:260px"><button type="button" class="btn big" id="sBackupGo">Restore to test copy…</button></div><p class="muted small" id="bkRsMsg"></p></section>';
+  return '<section class="bkcard" style="border-left:4px solid var(--ok)"><h2><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v4H5v13h14V7h-4V3H9z"/><path d="M9 13l2 2 4-4"/></svg> Test restore</h2><p class="muted small" style="margin:0 0 8px">Check that a backup file is good by restoring it into a separate practice copy. <b>This never changes the real factory data.</b></p>'+
+   '<div class="bkfoot"><div class="row" style="flex-wrap:wrap;gap:10px;align-items:center"><input type="file" id="sBackupFile" accept="application/json,.json" style="max-width:220px"><button type="button" class="btn sm" id="sBackupGo">Restore to test copy…</button></div><p class="muted small" id="bkRsMsg"></p></div></section>';
 }
 async function downloadBackup(){
   if(!adminEff()){toast('Only the admin can download a backup.',true);return;}
@@ -5802,8 +5832,8 @@ function ensureDriveBackupSub(){
   if(!want){unsub('driveBk');return;}
   if(S.subs.driveBk)return;
   resub('driveBk',()=>S.db.doc('config/driveBackupStatus').onSnapshot(sn=>{
-    S.driveBk=sn.exists?sn.data():null;S.driveBkErr=null;paintDriveBackup();paintBkStaleBanner();paintVerBkStat();
-  },e=>{S.driveBk=null;S.driveBkErr=dbErr(e);paintDriveBackup();paintBkStaleBanner();paintVerBkStat();}));
+    S.driveBk=sn.exists?sn.data():null;S.driveBkErr=null;paintDriveBackup();paintBkStaleBanner();paintVerBkStat();paintBkTiles();
+  },e=>{S.driveBk=null;S.driveBkErr=dbErr(e);paintDriveBackup();paintBkStaleBanner();paintVerBkStat();paintBkTiles();}));
 }
 /* ---- 26-hour stale-backup warning on the main dashboard (Overview), plus a tiny always-on status word
    next to the version number in the header. Both are driven entirely by live data (and re-checked every
@@ -5840,24 +5870,48 @@ function fmtBytes(n){
   if(n<1024*1024*1024)return (n/1024/1024).toFixed(1)+' MB';
   return (n/1024/1024/1024).toFixed(2)+' GB';
 }
+function backupSummaryTilesHTML(){
+  if(!adminEff())return '';
+  return '<div class="bktiles">'+
+    '<div class="bktile"><div class="bkic" id="bkTileStatusIc" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/></svg></div><div><div class="bkv" id="bkTileStatus">Loading…</div><div class="bkl">Backup status</div></div></div>'+
+    '<div class="bktile"><div class="bkic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg></div><div><div class="bkv" id="bkTileRecords">—</div><div class="bkl">Records backed up</div></div></div>'+
+    '<div class="bktile"><div class="bkic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></div><div><div class="bkv" id="bkTileLast">—</div><div class="bkl">Last successful backup</div></div></div>'+
+  '</div>';
+}
+function paintBkTiles(){
+  const elS=$('#bkTileStatus'),elSic=$('#bkTileStatusIc'),elR=$('#bkTileRecords'),elL=$('#bkTileLast');
+  if(!elS)return;
+  const d=S.driveBk;
+  if(!d){elS.textContent=S.driveBkErr?'Unknown':'No data yet';if(elR)elR.textContent='—';if(elL)elL.textContent='—';return;}
+  const ok=d.driveBackupOk!==false;
+  elS.textContent=ok?'Working':'Attention needed';
+  if(elSic)elSic.className='bkic '+(ok?'ok':'bad');
+  if(elR)elR.textContent=(typeof d.driveBackupTotalDocuments==='number')?d.driveBackupTotalDocuments.toLocaleString():'—';
+  if(elL)elL.textContent=d.driveBackupLastSuccessAt?dlbl(d.driveBackupLastSuccessAt):'Never';
+}
 function driveBackupCardHTML(){
   if(!adminEff())return '';
-  return '<section class="card" style="border-left:6px solid var(--ok);margin-top:20px"><h2>Automatic Google Drive backup</h2><p class="muted small">Runs on its own every night. Keeps the last 30 daily copies, the last 12 monthly copies, and one copy a year forever, in a "Twin Gulf Logbook Backups" folder in Google Drive.</p><div id="driveBkBody" class="muted small" style="line-height:1.7">Loading…</div></section>';
+  return '<section class="bkcard" style="border-left:4px solid var(--ok)"><h2><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 16a4 4 0 100-8 5 5 0 00-9.8 1.3A4 4 0 007 17h10z"/></svg> Automatic Google Drive backup</h2>'+
+   '<p class="muted small" style="margin:0">Runs on its own every night, into a "Twin Gulf Logbook Backups" folder in Google Drive.</p>'+
+   '<div class="bkretain"><div class="bkrn"><b>30</b><small>Daily</small></div><div class="bkrn"><b>12</b><small>Monthly</small></div><div class="bkrn"><b>All</b><small>Annual</small></div></div>'+
+   '<div class="row" style="margin:0 0 2px"><a class="btn sm" href="https://drive.google.com/drive/search?q=Twin%20Gulf%20Logbook%20Backups" target="_blank" rel="noopener">Open Drive folder ↗</a></div>'+
+   '<div id="driveBkStat" class="small" style="font-weight:600;margin-top:10px">Loading…</div>'+
+   '<details class="bkdet"><summary>Technical details</summary><div class="bkdetbody" id="driveBkBody">Loading…</div></details>'+
+   '</section>';
 }
 function paintDriveBackup(){
-  const el=$('#driveBkBody');if(!el)return;
+  const stat=$('#driveBkStat'),el=$('#driveBkBody');if(!stat||!el)return;
   const d=S.driveBk;
-  if(!d){el.innerHTML=S.driveBkErr?('Could not load status: '+esc(S.driveBkErr)):'No automatic backup has completed yet. The first run happens overnight.';return;}
+  if(!d){stat.textContent=S.driveBkErr?('Could not load status: '+S.driveBkErr):'No automatic backup has completed yet. The first run happens overnight.';el.innerHTML='—';return;}
   const ok=d.driveBackupOk!==false;
+  stat.innerHTML='<span class="chip '+(ok?'ok':'bad')+'">'+(ok?'✓ Working':'✗ Last attempt failed')+'</span>'+(d.driveBackupLastSuccessAt?' <span class="muted" style="font-weight:400">· Last: '+esc(dlbl(d.driveBackupLastSuccessAt))+(d.driveBackupDateLabel?' (for '+esc(d.driveBackupDateLabel)+')':'')+'</span>':'');
   const rows=[];
-  rows.push('<div style="font-weight:600;color:'+(ok?'var(--ok)':'var(--bad)')+'">'+(ok?'✓ Working':'✗ Last attempt failed')+'</div>');
-  if(d.driveBackupLastSuccessAt)rows.push('Last successful backup: '+esc(dlbl(d.driveBackupLastSuccessAt))+(d.driveBackupDateLabel?' (for '+esc(d.driveBackupDateLabel)+')':''));
   if(d.driveBackupFileName)rows.push('File: '+esc(d.driveBackupFileName));
   if(typeof d.driveBackupSizeBytes==='number')rows.push('Size: '+esc(fmtBytes(d.driveBackupSizeBytes)));
   if(d.driveBackupSha256)rows.push('Checksum (SHA-256): <span class="muted" style="font-family:monospace">'+esc(d.driveBackupSha256.slice(0,16))+'…</span>');
   if(typeof d.driveBackupTotalDocuments==='number')rows.push('Records backed up: '+d.driveBackupTotalDocuments);
   if(d.driveBackupError)rows.push('<span style="color:var(--bad)">Last error: '+esc(d.driveBackupError)+(d.driveBackupLastAttemptAt?' ('+esc(dlbl(d.driveBackupLastAttemptAt))+')':'')+'</span>');
-  el.innerHTML=rows.join('<br>');
+  el.innerHTML=rows.length?rows.join('<br>'):'No additional details.';
 }
 /* Full-screen lock shown on every device except the one actively driving a Production Restore (which has
    its own wizard overlay open instead). Nothing to configure -- purely driven by config/maintenanceMode
@@ -5912,10 +5966,10 @@ async function mlResume(){
    functions/api/restore.js for the server side and RECOVERY.md for the Master Recovery Password. */
 function productionRestoreCardHTML(){
   if(!adminEff())return '';
-  return '<section class="card" style="border-left:6px solid var(--bad);margin-top:20px"><h2>Production restore</h2>'+
-   '<p class="muted small">Restores the real factory database from a backup. Needs your admin password <b>and</b> a separate Master Recovery Password known only to you. Takes an automatic emergency backup first, locks out other devices while it runs, and verifies every record afterward.</p>'+
-   '<p class="muted small" style="font-weight:600">Production restoration is currently: <span id="prodRestoreStat">checking…</span></p>'+
-   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn big" id="sProdRestore" style="border-color:var(--bad);color:var(--bad)">Restore…</button><button type="button" class="btn" id="sProdRollback">Roll back…</button></div></section>';
+  return '<section class="bkemerg"><h2><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L1 21h22L12 2z"/><path d="M12 9v5M12 17h.01"/></svg> Production restore</h2>'+
+   '<p class="muted small" style="margin:0 0 8px">Restores the real factory database from a backup. Needs your admin password <b>and</b> a separate Master Recovery Password known only to you. Takes an automatic emergency backup first, locks out other devices while it runs, and verifies every record afterward.</p>'+
+   '<p class="small" style="font-weight:600;margin:0 0 10px">Production restoration: <span class="chip" id="prodRestoreStat">checking…</span></p>'+
+   '<div class="row" style="flex-wrap:wrap;gap:10px"><button type="button" class="btn bad sm" id="sProdRestore">Restore…</button><button type="button" class="btn bad sm" id="sProdRollback">Roll back…</button></div></section>';
 }
 function loadProdRestoreStatus(){
   if(!adminEff())return;
@@ -5924,8 +5978,8 @@ function loadProdRestoreStatus(){
     const el=$('#prodRestoreStat');if(!el)return;
     const on=!!r.productionRestoreEnabled;
     el.textContent=on?'Enabled':'Disabled';
-    el.style.color=on?'var(--bad)':'var(--ok)';
-  }).catch(()=>{const el=$('#prodRestoreStat');if(el)el.textContent='Unknown';});
+    el.className='chip '+(on?'bad':'ok');
+  }).catch(()=>{const el=$('#prodRestoreStat');if(el){el.textContent='Unknown';el.className='chip warn';}});
 }
 function prwClose(){const w=$('#prwOvl');if(w)w.remove();document.removeEventListener('keydown',prwEsc);S.prw=null;}
 function prwEsc(e){if(e.key==='Escape'&&!(S.prw&&S.prw.busy))prwClose();}
