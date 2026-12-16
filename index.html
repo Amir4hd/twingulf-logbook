@@ -4177,7 +4177,7 @@ function paintTab(){
   if(S.tab==='notices')paintNtTab();
   if(S.tab==='devices')paintDevices();
   if(S.tab==='points'&&S.pt.rows===null&&!S.pt.loading)ptLoad();else if(S.tab==='points')paintPoints();
-  if(S.tab==='setup')paintDriveBackup();
+  if(S.tab==='setup'){paintDriveBackup();paintBkTiles();}
 }
 function bindTab(){
   if(S.tab==='overview'){
