@@ -2349,6 +2349,10 @@ async function labSave(id){
 const RM={flour:{id:'lab_flour',name:'Flour'},semo:{id:'lab_semo',name:'Semolina'}};
 const RM_GR=[['g450','>450 µm'],['g300','>300 µm'],['g212','>212 µm'],['g150','>150 µm'],['gl150','<150 µm']];
 const RM_K={batch:'Batch received',sample:'Supplier sample'};
+const HIST_PERIODS=[['14','Last 14 days'],['30','Last 30 days'],['90','Last 90 days'],['all','All records']];
+const histPeriodLabel=p=>({14:'last 14 days',30:'last 30 days',90:'last 90 days',all:'all records'}[p]||'last 14 days');
+const histPeriodOptsHtml=sel=>HIST_PERIODS.map(p=>'<option value="'+p[0]+'"'+((sel||'14')===p[0]?' selected':'')+'>'+p[1]+'</option>').join('');
+const histFrom=(per,today)=>per==='all'?null:addDays(today,-Number(per));
 const RMD={flour:{res:[['wet','Wet gluten','%','num'],['dry','Dry gluten','%','num'],['ash','Ash','%','num'],['moist','Moisture','%','num'],['color','Color','','text']],gr:[]},semo:{res:[['wet','Wet gluten','%','num'],['dry','Dry gluten','%','num'],['ash','Ash','%','num'],['moist','Moisture','%','num'],['color','Color','','text'],['black','Black spots','/100 cm\u00b2','num'],['brown','Brown spots','/100 cm\u00b2','num']],gr:RM_GR.map(x=>[x[0],x[1]])}};
 const rmF=m=>{const c=S.cfg&&S.cfg.rmF&&S.cfg.rmF[m];return c&&Array.isArray(c.res)&&Array.isArray(c.gr)?c:RMD[m];};
 const rmRes=m=>rmF(m).res.map(r=>[r[0],r[1],r[2]||'',r[3]==='text'?'text':'num']);
@@ -2356,20 +2360,23 @@ const rmGr=m=>rmF(m).gr.map(r=>[r[0],r[1]]);
 const rmFld=(id,label,unit,val,txt)=>'<label class="fld" data-p="'+id+'"><span class="fl">'+esc(label)+'</span><span class="ir"><input '+(txt?'type="text" autocomplete="off"':'type="number" inputmode="decimal" step="any"')+' data-r="'+id+'" value="'+(val==null?'':esc(val))+'"><i>'+esc(unit)+'</i></span></label>';
 const rmMatOf=area=>area===RM.semo.id?'semo':'flour';
 function renderRm(){
-  S.rm={kind:S.rm&&S.rm.kind||'batch',edit:null,rows:null};
+  S.rm={kind:S.rm&&S.rm.kind||'batch',period:'14',edit:null,rows:null};
   $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between"><div><h2>Flour &amp; semolina tests</h2><div class="muted small">Test every batch received, or a sample sent by a supplier.</div></div></div>'+
-   '<div class="row" style="margin-top:12px;align-items:flex-end"><label class="l" style="min-width:240px;margin:0">Test type<select id="rmKindSel">'+Object.keys(RM_K).map(k=>'<option value="'+k+'"'+(S.rm.kind===k?' selected':'')+'>'+RM_K[k]+'</option>').join('')+'</select></label><button type="button" class="btn pri big" id="rmEnter">Enter data</button></div></div>'+
+   '<div class="row" style="margin-top:12px;align-items:flex-end"><label class="l" style="min-width:240px;margin:0">Test type<select id="rmKindSel">'+Object.keys(RM_K).map(k=>'<option value="'+k+'"'+(S.rm.kind===k?' selected':'')+'>'+RM_K[k]+'</option>').join('')+'</select></label><label class="l" style="min-width:180px;margin:0">Period<select id="rmPeriodSel">'+histPeriodOptsHtml(S.rm.period)+'</select></label><button type="button" class="btn pri big" id="rmEnter">Enter data</button></div></div>'+
    '<div id="pinMsg"></div><div class="card"><h3 id="rmListH"></h3><div id="rmList" class="tscroll"></div></div>';
   paintPinMsg();
   $('#rmKindSel').onchange=e=>{S.rm.kind=e.target.value;paintRmList();};
+  $('#rmPeriodSel').onchange=e=>{S.rm.period=e.target.value;S.rm.rows=null;paintRmList();loadRm();};
   $('#rmEnter').onclick=openRmChoose;
   loadRm();
 }
 async function loadRm(){
   if(!S.db){S.rm.rows=[];paintRmList();return;}
-  const f=addDays(S.today,-14);
+  const per=S.rm.period||'14',f=histFrom(per,S.today);
   try{
-    const snap=await S.db.collection('logs').where('date','>=',f).where('date','<=',S.today).limit(1000).get();
+    let q=S.db.collection('logs').where('date','<=',S.today);
+    if(f)q=q.where('date','>=',f);
+    const snap=await q.limit(f?1000:3000).get();
     const ids=[RM.flour.id,RM.semo.id],rows=[];
     snap.docs.forEach(d=>{const x=d.data();if(!x||ids.indexOf(x.area)<0)return;entries(x).forEach(q=>rows.push({date:x.date,area:x.area,k:q.k,min:q.min,e:q.e}));});
     rows.sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:om(b.min)-om(a.min));
@@ -2424,10 +2431,10 @@ function rmViewHtml(r){
 if(!window.__rmOut){window.__rmOut=1;document.addEventListener('click',ev=>{if(S.view!=='rm'||!S.rm||!S.rm.open)return;if(ev.target.closest&&ev.target.closest('#rmList tr.rmr,#rmList tr.rmx,.ovl'))return;S.rm.open=null;paintRmList();},true);}
 function paintRmList(){
   const el=$('#rmList');if(!el||!S.rm)return;
-  const h=$('#rmListH');if(h)h.textContent=RM_K[S.rm.kind]+' · last 14 days';
+  const h=$('#rmListH');if(h)h.textContent=RM_K[S.rm.kind]+' · '+histPeriodLabel(S.rm.period);
   if(S.rm.rows==null){el.innerHTML='<div class="empty">Loading…</div>';return;}
   const rows=S.rm.rows.filter(r=>((r.e.v&&r.e.v.kind)||'batch')===S.rm.kind);
-  if(!rows.length){el.innerHTML='<div class="empty">No '+RM_K[S.rm.kind].toLowerCase()+' tests in the last 14 days.</div>';return;}
+  if(!rows.length){el.innerHTML='<div class="empty">No '+RM_K[S.rm.kind].toLowerCase()+' tests in '+histPeriodLabel(S.rm.period)+'.</div>';return;}
   el.innerHTML='<table class="elt"><thead><tr><th>Date</th><th>Material</th><th>Supplier</th><th class="n">Gluten</th><th class="n">Moisture</th><th>By</th></tr></thead><tbody>'+rows.map((r,i)=>{const v=r.e.v||{};
     const key=r.date+'|'+r.k+'|'+r.area,op=S.rm.open===key;
     return '<tr class="clk rmr'+(op?' rmopen':'')+'" data-i="'+i+'"><td class="mono"><span class="rmar">'+(op?'\u25bc':'\u25b6')+'</span> '+esc(r.date.slice(5))+' '+hm(r.min)+'</td><td>'+(r.area===RM.semo.id?'Semolina':'Flour')+'</td><td><b>'+esc(v.supplier||'–')+'</b>'+(v.lot?' <span class="muted small">'+esc(v.lot)+'</span>':'')+(editLeft(r.e)>0?' <span class="chip ok">editable · '+Math.ceil(editLeft(r.e)/60000)+' min left</span>':'')+'</td><td class="n mono">'+(v.wet==null?'–':esc(fmtN(v.wet)))+'</td><td class="n mono">'+(v.moist==null?'–':esc(fmtN(v.moist)))+'</td><td><b>'+nmH(r.e.by)+'</b>'+(r.e.editedBy?' <span class="edi" title="Edited by '+esc(r.e.editedBy)+'">\u270e</span>':'')+'</td></tr>'+(op?'<tr class="rmx"><td colspan="6">'+rmViewHtml(r)+'</td></tr>':'');}).join('')+'</tbody></table><p class="muted small" style="margin:8px 0 0">Tap a line to see all the results.</p>';
@@ -2494,18 +2501,21 @@ function ckCalc(i){
 function ckOut(id,val){const l=ckLim()[id];if(val==null||!l)return '';const lo=num(l[0]),hi=num(l[1]);if(lo!=null&&val<lo)return 'lo';if(hi!=null&&val>hi)return 'hi';return '';}
 const ckVal=(id,val,dec,unit)=>{const st=ckOut(id,val);if(val==null)return '–';const t=(Math.round(val*Math.pow(10,dec))/Math.pow(10,dec)).toFixed(dec);return st?'<span class="ckoor" style="color:var(--warn);font-weight:700">'+t+(unit?' '+esc(unit):'')+' '+(st==='hi'?'▲':'▼')+'</span>':t+(unit?' <small>'+esc(unit)+'</small>':'');};
 function renderCk(){
-  S.ck={edit:null,rows:null};
-  $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-end"><div><h2>Cooking test</h2><div class="muted small">Pasta cooking quality: cooking time, water absorption, swelling and volume.</div></div><button type="button" class="btn pri big" id="ckEnter">Enter data</button></div></div>'+
-   '<div id="pinMsg"></div><div class="card"><h3>Last 14 days</h3><div id="ckList" class="tscroll"></div></div>';
+  S.ck={edit:null,rows:null,period:'14'};
+  $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-end"><div><h2>Cooking test</h2><div class="muted small">Pasta cooking quality: cooking time, water absorption, swelling and volume.</div></div><div class="row" style="align-items:flex-end;gap:10px"><label class="l" style="min-width:180px;margin:0">Period<select id="ckPeriodSel">'+histPeriodOptsHtml(S.ck.period)+'</select></label><button type="button" class="btn pri big" id="ckEnter">Enter data</button></div></div></div>'+
+   '<div id="pinMsg"></div><div class="card"><h3 id="ckListH"></h3><div id="ckList" class="tscroll"></div></div>';
   paintPinMsg();
+  $('#ckPeriodSel').onchange=e=>{S.ck.period=e.target.value;S.ck.rows=null;paintCkList();loadCk();};
   $('#ckEnter').onclick=()=>openCkForm(null);
   loadCk();
 }
 async function loadCk(){
   if(!S.db){S.ck.rows=[];paintCkList();return;}
-  const f=addDays(S.today,-14);
+  const per=S.ck.period||'14',f=histFrom(per,S.today);
   try{
-    const snap=await S.db.collection('logs').where('date','>=',f).where('date','<=',S.today).limit(1000).get();
+    let q=S.db.collection('logs').where('date','<=',S.today);
+    if(f)q=q.where('date','>=',f);
+    const snap=await q.limit(f?1000:3000).get();
     const rows=[];
     snap.docs.forEach(d=>{const x=d.data();if(!x||x.area!==CK_ID)return;entries(x).forEach(q=>rows.push({date:x.date,area:x.area,k:q.k,min:q.min,e:q.e}));});
     rows.sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:om(b.min)-om(a.min));
@@ -2611,9 +2621,10 @@ function openCkCompare(ra,rb){
 }
 function paintCkList(){
   const el=$('#ckList');if(!el||!S.ck)return;
+  const h=$('#ckListH');if(h)h.textContent=histPeriodLabel(S.ck.period).replace(/^./,c=>c.toUpperCase());
   if(S.ck.rows==null){el.innerHTML='<div class="empty">Loading…</div>';return;}
   const rows=S.ck.rows;
-  if(!rows.length){el.innerHTML='<div class="empty">No cooking tests in the last 14 days.</div>';return;}
+  if(!rows.length){el.innerHTML='<div class="empty">No cooking tests in '+histPeriodLabel(S.ck.period)+'.</div>';return;}
   const sel=S.ck.sel=(S.ck.sel||[]).filter(k=>rows.some(r=>r.date+'|'+r.k===k));
   const cm=!!S.ck.cmp;
   const bar=!cm?(rows.length>1?'<div class="ckbar" id="ckCmpBar"><button type="button" class="btn" id="ckCmpOn">Compare</button></div>':''):
