@@ -53,12 +53,22 @@ service cloud.firestore {
     match /issues/{id}   { allow read, create, update: if ok(); allow delete: if isAdmin() || (isMaintAcct() && ok()); }
     match /notices/{id}  { allow read, create, update: if ok(); allow delete: if isAdmin(); }
 
+    // Backup notifications (success/failure/recovery of the nightly Google Drive backup), visible to the
+    // admin only. Only the backup Worker (a service account, which bypasses these rules entirely) ever
+    // creates one; the admin console may only mark one read, never create or delete.
+    match /backupNotifications/{id} { allow read, update: if isAdmin(); allow create, delete: if false; }
+
     // Tablet heartbeats and one-open-tablet records: open to every signed-in factory account on purpose (cheap; the app needs them to show "waiting").
     match /presence/{id} { allow read, write: if signedIn(); }
     match /sessions/{id} { allow read, write: if signedIn(); }
 
-    // My Workspace (Logistics): private tasks and lists, only the owner's own account can read or write them
-    match /lg_ws/{uid}/{doc=**} { allow read, write: if request.auth != null && request.auth.uid == uid; }
+    // My Workspace (Logistics): private tasks and lists, only the owner's own account can read or write them.
+    // Only these three places exist, so no other nested data can be created (the nightly backup lists them every night).
+    // Saving pauses while a restore runs (lgOpen, Logistics part below).
+    function lgWsOwner(uid) { return request.auth != null && request.auth.uid == uid; }
+    match /lg_ws/{uid}            { allow read: if lgWsOwner(uid); allow write: if lgWsOwner(uid) && lgOpen(); }
+    match /lg_ws/{uid}/tasks/{id} { allow read: if lgWsOwner(uid); allow write: if lgWsOwner(uid) && lgOpen(); }
+    match /lg_ws/{uid}/lists/{id} { allow read: if lgWsOwner(uid); allow write: if lgWsOwner(uid) && lgOpen(); }
 
     // ===================== Twin Gulf Logistics =====================
     // KEEP THIS FILE THE SAME IN BOTH REPOS (twingulf-logbook and twingulf-logistics): both apps share one Firebase project,
@@ -68,21 +78,28 @@ service cloud.firestore {
     function lgUser() { return get(/databases/$(database)/documents/lg_users/$(request.auth.uid)).data; }
     function lgStore() { return isStoreEmail() && exists(/databases/$(database)/documents/lg_users/$(request.auth.uid)) && lgUser().active == true; }
     function lgAny() { return isAdmin() || lgStore(); }
+    // Maintenance mode: while a restore runs, lg_config/maintenance {on:true} is set by the backup Worker (its service
+    // account is not subject to these rules) and every Logistics write from the apps is refused. Reading stays allowed.
+    function lgOpen() {
+      let m = /databases/$(database)/documents/lg_config/maintenance;
+      return !exists(m) || get(m).data.get('on', false) != true;
+    }
     // A storekeeper may change a day from its start until 09:00 the next morning, Nairobi time (UTC+3).
     function lgDayOpen(d) {
       let p = d.split('-');
       let start = timestamp.date(int(p[0]), int(p[1]), int(p[2])) - duration.value(3, 'h');
       return request.time >= start && request.time < start + duration.value(33, 'h');
     }
-    match /lg_config/{id}   { allow read: if lgAny(); allow write: if isAdmin(); }
-    match /lg_history/{id}  { allow read: if lgAny(); allow write: if isAdmin(); }
-    match /lg_lots/{id}     { allow read: if lgAny(); allow write: if isAdmin(); }
-    match /lg_orders/{id}   { allow read: if lgAny(); allow write: if isAdmin(); }
-    match /lg_owner/{id}    { allow read, write: if isAdmin(); }
-    match /lg_users/{uid}   { allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid); allow write: if isAdmin(); }
+    match /lg_config/{id}   { allow read: if lgAny(); allow write: if isAdmin() && id != 'maintenance' && lgOpen(); }
+    match /lg_history/{id}  { allow read: if lgAny(); allow write: if isAdmin() && lgOpen(); }
+    match /lg_lots/{id}     { allow read: if lgAny(); allow write: if isAdmin() && lgOpen(); }
+    match /lg_orders/{id}   { allow read: if lgAny(); allow write: if isAdmin() && lgOpen(); }
+    // driveBackup and restoreStatus are written only by the backup Worker
+    match /lg_owner/{id}    { allow read: if isAdmin(); allow write: if isAdmin() && !(id in ['driveBackup', 'restoreStatus']) && lgOpen(); }
+    match /lg_users/{uid}   { allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid); allow write: if isAdmin() && lgOpen(); }
     // All daily figures (production, dispatch, receipts, issues, wastage, fuel) are entered by the admin only.
-    match /lg_days/{d}  { allow read: if lgAny(); allow write: if isAdmin(); }
-    match /lg_store/{d} { allow read: if lgAny(); allow write: if isAdmin(); }
+    match /lg_days/{d}  { allow read: if lgAny(); allow write: if isAdmin() && lgOpen(); }
+    match /lg_store/{d} { allow read: if lgAny(); allow write: if isAdmin() && lgOpen(); }
     // Stock counts: the storekeeper sends a count sheet and may change or delete it for the hours set by the admin
     // (Settings → countEditHours, 24 if not set), while it is still waiting. The admin decides.
     function lgEditH() {
@@ -95,15 +112,15 @@ service cloud.firestore {
     }
     match /lg_counts/{id} {
       allow read: if lgAny();
-      allow create: if lgAny() && request.resource.data.status == 'pending' && request.resource.data.uid == request.auth.uid;
-      allow update: if isAdmin() || (lgOwnOpenCount() && request.resource.data.status == 'pending'
-        && request.resource.data.uid == resource.data.uid && request.resource.data.at == resource.data.at);
-      allow delete: if isAdmin() || lgOwnOpenCount();
+      allow create: if lgOpen() && lgAny() && request.resource.data.status == 'pending' && request.resource.data.uid == request.auth.uid;
+      allow update: if lgOpen() && (isAdmin() || (lgOwnOpenCount() && request.resource.data.status == 'pending'
+        && request.resource.data.uid == resource.data.uid && request.resource.data.at == resource.data.at));
+      allow delete: if lgOpen() && (isAdmin() || lgOwnOpenCount());
     }
     match /lg_requests/{id} {
       allow read: if lgAny();
-      allow create: if lgAny() && request.resource.data.status == 'open';
-      allow update, delete: if isAdmin();
+      allow create: if lgOpen() && lgAny() && request.resource.data.status == 'open';
+      allow update, delete: if isAdmin() && lgOpen();
     }
   }
 }
