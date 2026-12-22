@@ -5126,8 +5126,8 @@ function paintParts(){
   const el=$('#pBody');if(!el)return;
   const f=S.pf,adm=adminEff(),ol=orderList();
   const vb=$('#pvBar');
-  if(vb){vb.innerHTML=[['stock','Stock'],['order','To order'+(ol.length?' ('+ol.length+')':'')],['moves','Movements'],['import','Import list']].map(v=>'<button class="btn sm'+(f.view===v[0]?' pri':'')+'" data-v="'+v[0]+'">'+esc(v[1])+'</button>').join('')+'<span style="flex:1"></span><button class="btn sm" id="pCsv">Download stock list</button>';
-    $$('button[data-v]',vb).forEach(b=>b.onclick=()=>{f.view=b.dataset.v;paintParts();});$('#pCsv').onclick=()=>partsCsv('stock');}
+  if(vb){vb.innerHTML=[['stock','Stock'],['order','To order'+(ol.length?' ('+ol.length+')':'')],['moves','Movements'],['import','Import list']].map(v=>'<button class="btn sm'+(f.view===v[0]?' pri':'')+'" data-v="'+v[0]+'">'+esc(v[1])+'</button>').join('')+'<span style="flex:1"></span><button class="btn sm" id="pCsv">Download stock list</button>'+(adm?'<button class="btn sm bad" id="pDelAll">Delete all parts</button>':'');
+    $$('button[data-v]',vb).forEach(b=>b.onclick=()=>{f.view=b.dataset.v;paintParts();});$('#pCsv').onclick=()=>partsCsv('stock');const da=$('#pDelAll');if(da)da.onclick=deleteAllParts;}
   const pf=$('#pfBar');if(pf)pf.hidden=(f.view==='import'||f.view==='order');
   if(f.view==='stock')el.innerHTML=stockHTML(adm);
   else if(f.view==='order')el.innerHTML=orderHTML(ol);
@@ -5201,6 +5201,18 @@ async function partEdit(p){
     if(add){data.qty=0;data.price=data.price||0;data.uc=nextUC(ucLetters(data.use,data.cat));data.grp=ucPrefix(data.use,data.cat);data.createdAt=new Date().toISOString();const ref=await S.db.collection('parts').add(data);const q=Number(v.qty)||0;if(q>0)await moveStock(ref.id,q,{type:'in',note:'Opening stock',by:r.by});toast('Part added.');}
     else{if(!p.uc)data.uc=nextUC(ucLetters(data.use,data.cat));if(!p.grp)data.grp=ucPrefix(data.use,data.cat);await S.db.doc('parts/'+p.id).update(data);if(adm&&v.qty!=null&&v.qty!==''&&Number(v.qty)!==(Number(p.qty)||0)){await moveStock(p.id,Number(v.qty)-(Number(p.qty)||0),{type:'adj',note:'Counted '+fmtQ(v.qty),by:r.by});}toast('Part saved.');}
   }catch(e){toast(e&&e.message&&!e.code?e.message:dbErr(e),true);}
+}
+/* admin: wipe the whole stock list to start fresh (e.g. before a clean re-import). Past movements and orders are untouched. */
+async function deleteAllParts(){
+  if(!adminEff()){toast('Only the admin can delete all parts.',true);return;}
+  const all=S.parts.slice();if(!all.length){toast('No parts to delete.',true);return;}
+  if(!await ask({title:'Delete all '+all.length+' spare parts?',msg:'This permanently removes every part from the stock list. Past stock movements and orders stay in their own history and are not affected.',ok:'Continue'}))return;
+  if(!await ask({title:'Last check',msg:'Really delete all '+all.length+' parts now? This cannot be undone — you would need to add or import them again.',ok:'Yes, delete all'}))return;
+  let done=0;
+  try{
+    for(let i=0;i<all.length;i+=20){await Promise.all(all.slice(i,i+20).map(p=>S.db.doc('parts/'+p.id).delete()));done=Math.min(done+20,all.length);toast('Deleting… '+done+' of '+all.length);}
+    toast('Deleted all '+all.length+' parts. Use + Add part or Import list to fill it again.');
+  }catch(e){toast('Stopped after '+done+' of '+all.length+': '+(e&&e.message&&!e.code?e.message:dbErr(e)),true);}
 }
 /* download stock list / order list as a spreadsheet file */
 async function partsCsv(kind){
@@ -5489,7 +5501,7 @@ async function poCsv(){
 /* import a parts list pasted from Excel, or loaded from a .csv file */
 function importHTML(){
   const adm=adminEff();
-  return '<section class="card"><h2>Import parts list</h2><p class="muted small" style="margin:4px 0 8px">Choose a <b>.csv</b> file, or copy rows from Excel and paste them below. With a heading row, columns are found by their names (<b>UC, Item code, Name, Spec, Category, Used for, Unit, Shelf, Quantity, Minimum, Supplier, Order code'+(adm?', Price':'')+'</b>). Without a heading row, use that order. Parts whose UC or name and size already exist are left unchanged. A part without a UC gets one automatically.</p><div class="row" style="margin-bottom:8px"><label class="btn" style="cursor:pointer">Choose .csv file<input type="file" id="impFile" accept=".csv,.tsv,.txt,text/csv" hidden></label><span class="muted small" id="impFn"></span></div><textarea id="impTx" rows="6" style="width:100%;font:13px/1.4 var(--f-m,monospace)" placeholder="UC&#9;Item code&#9;Name&#9;Spec&#9;Category&#9;Used for&#9;Unit&#9;Shelf&#9;Quantity&#9;Minimum&#9;Supplier&#9;Order code"></textarea><div id="impOut" style="margin-top:10px"></div><div class="row" style="margin-top:10px"><button class="btn pri" id="impGo" disabled>Import</button><button class="btn" id="impClr">Clear</button></div></section>';
+  return '<section class="card"><h2>Import parts list</h2><p class="muted small" style="margin:4px 0 8px">Choose a <b>.csv</b> file, or copy rows from Excel and paste them below. With a heading row, columns are found by their names (<b>UC, Item code, Name, Spec, Category, Used for, Unit, Shelf, Quantity, Minimum, Supplier, Order code'+(adm?', Price':'')+'</b>). Without a heading row, use that order. A part without a UC gets one automatically.</p>'+(adm?'<label class="row" style="margin:0 0 8px;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="impUpd" style="width:20px;height:20px"><span class="small">Also <b>update</b> parts that already exist (matched by UC or by name and size) — overwrites their category, shelf, minimum, supplier, order code, unit, price and quantity from the file. Leave unticked to only add new parts and leave existing ones untouched.</span></label>':'')+'<div class="row" style="margin-bottom:8px"><label class="btn" style="cursor:pointer">Choose .csv file<input type="file" id="impFile" accept=".csv,.tsv,.txt,text/csv" hidden></label><span class="muted small" id="impFn"></span></div><textarea id="impTx" rows="6" style="width:100%;font:13px/1.4 var(--f-m,monospace)" placeholder="UC&#9;Item code&#9;Name&#9;Spec&#9;Category&#9;Used for&#9;Unit&#9;Shelf&#9;Quantity&#9;Minimum&#9;Supplier&#9;Order code"></textarea><div id="impOut" style="margin-top:10px"></div><div class="row" style="margin-top:10px"><button class="btn pri" id="impGo" disabled>Import</button><button class="btn" id="impClr">Clear</button></div></section>';
 }
 function parseTable(text){
   text=String(text).replace(/^﻿/,'');
@@ -5507,11 +5519,12 @@ function parseTable(text){
 }
 const IMP_ALIAS={uc:['uc','unique code','uc code'],grp:['item code','group','group code'],name:['name','item','item name','part','part name'],spec:['spec','size','rating','specification','remark','size / rating','size/rating','size / rating / model'],cat:['category','cat','type','group'],use:['used for','machine','for','used on'],unit:['unit','uom'],loc:['shelf','location','loc','shelf / location'],qty:['quantity','qty','stock','in stock','count'],min:['minimum','min','min stock','minimum stock','reorder level'],sup:['supplier','vendor'],code:['order code','order cod','code','part code','part number'],price:['price','unit price','price per unit']};
 const IMP_DEFAULT=['uc','grp','name','spec','cat','use','unit','loc','qty','min','sup','code','price'];
-function parseImport(text){
-  const ok=[],bad=[],dups=[];
+function parseImport(text,updMode){
+  const ok=[],bad=[],dups=[],upd=[];
   const key=(n,s)=>String(n).trim().toLowerCase()+'|'+String(s||'').trim().toLowerCase();
   const have=new Set(S.parts.map(p=>key(p.name,p.spec)));const haveUC=new Set(S.parts.map(p=>p.uc).filter(Boolean));
-  const rows=parseTable(text);if(!rows.length)return {ok,bad,dups};
+  const byKey={},byUC={};S.parts.forEach(p=>{byKey[key(p.name,p.spec)]=p;if(p.uc)byUC[p.uc]=p;});
+  const rows=parseTable(text);if(!rows.length)return {ok,bad,dups,upd};
   let map=IMP_DEFAULT.slice(),start=0;
   const hdr=rows[0].map(x=>x.toLowerCase().replace(/\s+/g,' ').trim());
   const hits={};hdr.forEach((h,i)=>{for(const k in IMP_ALIAS){if(IMP_ALIAS[k].includes(h)&&hits[k]==null){hits[k]=i;break;}}});
@@ -5527,29 +5540,44 @@ function parseImport(text){
     const q=num(g.qty),m=num(g.min),pr=num(g.price);
     if(isNaN(q)||isNaN(m)||isNaN(pr)){bad.push('Line '+ln+' ('+g.name+'): quantity, minimum or price is not a number.');return;}
     const k=key(g.name,g.spec),uc=(g.uc||'').trim();
+    const existing=(uc&&byUC[uc])||byKey[k];
+    if(existing){
+      if(!updMode){dups.push(g.name);return;}
+      upd.push({id:existing.id,was:existing,uc:existing.uc,grp:existing.grp||'',name:g.name,spec:g.spec||existing.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:(existing.price||0)});
+      return;
+    }
     if(have.has(k)||(uc&&haveUC.has(uc))){dups.push(g.name);return;}
     have.add(k);if(uc)haveUC.add(uc);
     ok.push({uc,grp:g.grp||'',name:g.name,spec:g.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:0});
   });
-  return {ok,bad,dups};
+  return {ok,bad,dups,upd};
 }
 function bindImport(){
-  const tx=$('#impTx'),out=$('#impOut'),go=$('#impGo');
+  const tx=$('#impTx'),out=$('#impOut'),go=$('#impGo'),um=$('#impUpd');
   const upd=()=>{const t=tx.value;if(!t.trim()){out.innerHTML='';go.disabled=true;S.imp=null;return;}
-    const r=S.imp=parseImport(t);
-    out.innerHTML='<div class="row small"><span class="chip ok">'+r.ok.length+' ready to import</span>'+(r.dups.length?'<span class="chip warn">'+r.dups.length+' already exist (skipped)</span>':'')+(r.bad.length?'<span class="chip bad">'+r.bad.length+' with problems (skipped)</span>':'')+'</div>'+(r.bad.length?'<ul class="small" style="margin:8px 0 0 18px">'+r.bad.slice(0,6).map(x=>'<li>'+esc(x)+'</li>').join('')+(r.bad.length>6?'<li>…and '+(r.bad.length-6)+' more</li>':'')+'</ul>':'');
-    go.disabled=!r.ok.length;};
+    const r=S.imp=parseImport(t,!!(um&&um.checked));
+    out.innerHTML='<div class="row small"><span class="chip ok">'+r.ok.length+' ready to import</span>'+(r.upd.length?'<span class="chip acc">'+r.upd.length+' to update</span>':'')+(r.dups.length?'<span class="chip warn">'+r.dups.length+' already exist (skipped)</span>':'')+(r.bad.length?'<span class="chip bad">'+r.bad.length+' with problems (skipped)</span>':'')+'</div>'+(r.bad.length?'<ul class="small" style="margin:8px 0 0 18px">'+r.bad.slice(0,6).map(x=>'<li>'+esc(x)+'</li>').join('')+(r.bad.length>6?'<li>…and '+(r.bad.length-6)+' more</li>':'')+'</ul>':'');
+    go.disabled=!r.ok.length&&!r.upd.length;};
   tx.oninput=upd;$('#impClr').onclick=()=>{tx.value='';$('#impFn').textContent='';upd();};
+  if(um)um.onchange=upd;
   $('#impFile').onchange=e=>{const f=e.target.files&&e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{tx.value=String(rd.result||'');$('#impFn').textContent=f.name;upd();};rd.onerror=()=>toast('Could not read that file.',true);rd.readAsText(f);e.target.value='';};
-  go.onclick=async()=>{const r=S.imp;if(!r||!r.ok.length)return;
-    const w=await stockDlg({title:'Import '+r.ok.length+' parts?',msg:'They are added to the stock list with their opening quantities.',ok:'Yes, import'});if(!w)return;
-    go.disabled=true;let n=0;const at=new Date().toISOString(),taken={};r.ok.forEach(p=>{const m=/^(.*)-(\d+)$/.exec(p.uc||'');if(m&&(taken[m[1]]||0)<+m[2])taken[m[1]]=+m[2];});r.ok.forEach(p=>{if(!p.uc)p.uc=nextUC(ucLetters(p.use,p.cat),taken);if(!p.grp)p.grp=ucPrefix(p.use,p.cat);});
-    try{for(let i=0;i<r.ok.length;i+=8){await Promise.all(r.ok.slice(i,i+8).map(async p=>{
+  go.onclick=async()=>{const r=S.imp;if(!r||(!r.ok.length&&!r.upd.length))return;
+    const parts=[];if(r.ok.length)parts.push('add '+r.ok.length+' new part'+(r.ok.length===1?'':'s'));if(r.upd.length)parts.push('update '+r.upd.length+' existing part'+(r.upd.length===1?'':'s')+' (category, shelf, minimum, supplier, order code, unit, price and quantity)');
+    const w=await stockDlg({title:'Import: '+parts.join(' and ')+'?',msg:r.upd.length?'Updating a part overwrites its current values with the ones from the file. This cannot be undone.':'New parts are added to the stock list with their opening quantities.',ok:'Yes, import'});if(!w)return;
+    go.disabled=true;let n=0,un=0;const at=new Date().toISOString(),taken={};
+    r.ok.forEach(p=>{const m=/^(.*)-(\d+)$/.exec(p.uc||'');if(m&&(taken[m[1]]||0)<+m[2])taken[m[1]]=+m[2];});r.ok.forEach(p=>{if(!p.uc)p.uc=nextUC(ucLetters(p.use,p.cat),taken);if(!p.grp)p.grp=ucPrefix(p.use,p.cat);});
+    try{
+      for(let i=0;i<r.ok.length;i+=8){await Promise.all(r.ok.slice(i,i+8).map(async p=>{
         const ref=await S.db.collection('parts').add({uc:p.uc,grp:p.grp,name:p.name,spec:p.spec,cat:p.cat,code:p.code,use:p.use,unit:p.unit,loc:p.loc,supplier:p.supplier,min:p.min,price:p.price,qty:p.qty,createdAt:at});
         if(p.qty>0)await S.db.collection('part_moves').add({part:ref.id,name:pname(p),uc:p.uc,code:p.code,unit:p.unit,type:'in',qty:p.qty,bal:p.qty,use:'',note:'Opening stock (import)',by:w.by||'',at,taskId:''});
-        n++;}));toast('Imported '+n+' of '+r.ok.length+'…');}
-      toast('Imported '+n+' parts.');S.pf.view='stock';paintParts();}
-    catch(e){toast((n?'Stopped after '+n+' parts. ':'')+(e&&e.message&&!e.code?e.message:dbErr(e)),true);go.disabled=false;}};
+        n++;}));toast('Adding… '+n+' of '+r.ok.length+'…');}
+      for(let i=0;i<r.upd.length;i+=8){await Promise.all(r.upd.slice(i,i+8).map(async u=>{
+        const data={spec:u.spec,cat:u.cat,code:u.code,use:u.use,unit:u.unit,loc:u.loc,supplier:u.supplier,min:u.min,price:u.price,qty:u.qty};
+        await S.db.doc('parts/'+u.id).update(data);
+        const prevQ=Number(u.was.qty)||0;if(u.qty!==prevQ)await S.db.collection('part_moves').add({part:u.id,name:pname(u),uc:u.uc,code:u.code,unit:u.unit,type:'adj',qty:u.qty-prevQ,bal:u.qty,use:'',note:'Count fix (import update)',by:w.by||'',at,taskId:''});
+        un++;}));toast('Updating… '+un+' of '+r.upd.length+'…');}
+      toast((n?'Added '+n+' part'+(n===1?'':'s')+'. ':'')+(un?'Updated '+un+' part'+(un===1?'':'s')+'.':''));S.pf.view='stock';paintParts();}
+    catch(e){toast((n||un?'Stopped after '+n+' added, '+un+' updated. ':'')+(e&&e.message&&!e.code?e.message:dbErr(e)),true);go.disabled=false;}};
 }
 /* optional step when a maintenance task is marked done: which parts were used */
 function partsUsedDlg(taskName){
