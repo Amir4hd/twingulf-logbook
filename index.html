@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v200';
+const APP_V='plant-v201';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -3278,6 +3278,18 @@ function ask(o){
     }else $('#dYes').focus();
   });
 }
+/* a small modal with a green progress bar, for a bulk task (delete, import, etc.) that runs in batches.
+   Usage: const p=progressDlg('Deleting parts'); ... p.set(40,'Deleting… 40 of 100'); ... p.close(); */
+function progressDlg(title){
+  const old=$('#prgDlg');if(old)old.remove();
+  const w=document.createElement('div');w.id='prgDlg';w.className='ovl';
+  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:360px"><h2 style="margin:0 0 14px;font-size:19px">'+esc(title)+'</h2><div class="bartrack" style="height:16px"><div id="prgFill" style="width:0%"></div></div><div id="prgTxt" class="muted small" style="margin-top:10px">Starting…</div></div>';
+  document.body.appendChild(w);
+  return {
+    set(pct,txt){const f=$('#prgFill');if(f)f.style.width=Math.max(0,Math.min(100,pct))+'%';if(txt){const t=$('#prgTxt');if(t)t.textContent=txt;}},
+    close(){const el=$('#prgDlg');if(el)el.remove();}
+  };
+}
 const editMin=()=>{const n=Math.round(Number(S.cfg&&S.cfg.noticeEditMin));return n>=1?n:5;};
 const editLeft=e=>(e&&e.at&&!e.late)?editMin()*60e3-(Date.now()-new Date(e.at).getTime()):0;
 const left5=ms=>{const t=Math.max(0,Math.ceil(ms/1000)),m=Math.floor(t/60);return m+':'+pad(t%60);};
@@ -5209,11 +5221,11 @@ async function deleteAllParts(){
   if(!await ask({title:'Delete all '+all.length+' spare parts?',msg:'This permanently removes every part from the stock list. Past stock movements and orders stay in their own history and are not affected. This cannot be undone.',ok:'Continue'}))return;
   const adminPw=prompt('Type the admin password to confirm:');if(!adminPw)return;
   try{await S.user.reauthPassword(adminPw);}catch(e){toast(e.message,true);return;}
-  let done=0;
+  let done=0;const pg=progressDlg('Deleting parts');
   try{
-    for(let i=0;i<all.length;i+=20){await Promise.all(all.slice(i,i+20).map(p=>S.db.doc('parts/'+p.id).delete()));done=Math.min(done+20,all.length);toast('Deleting… '+done+' of '+all.length);}
-    toast('Deleted all '+all.length+' parts. Use + Add part or Import list to fill it again.');
-  }catch(e){toast('Stopped after '+done+' of '+all.length+': '+(e&&e.message&&!e.code?e.message:dbErr(e)),true);}
+    for(let i=0;i<all.length;i+=20){await Promise.all(all.slice(i,i+20).map(p=>S.db.doc('parts/'+p.id).delete()));done=Math.min(done+20,all.length);pg.set(done/all.length*100,'Deleting… '+done+' of '+all.length);}
+    pg.close();toast('Deleted all '+all.length+' parts. Use + Add part or Import list to fill it again.');
+  }catch(e){pg.close();toast('Stopped after '+done+' of '+all.length+': '+(e&&e.message&&!e.code?e.message:dbErr(e)),true);}
 }
 /* download stock list / order list as a spreadsheet file */
 async function partsCsv(kind){
@@ -5565,20 +5577,21 @@ function bindImport(){
   go.onclick=async()=>{const r=S.imp;if(!r||(!r.ok.length&&!r.upd.length))return;
     const parts=[];if(r.ok.length)parts.push('add '+r.ok.length+' new part'+(r.ok.length===1?'':'s'));if(r.upd.length)parts.push('update '+r.upd.length+' existing part'+(r.upd.length===1?'':'s')+' (category, shelf, minimum, supplier, order code, unit, price and quantity)');
     const w=await stockDlg({title:'Import: '+parts.join(' and ')+'?',msg:r.upd.length?'Updating a part overwrites its current values with the ones from the file. This cannot be undone.':'New parts are added to the stock list with their opening quantities.',ok:'Yes, import'});if(!w)return;
-    go.disabled=true;let n=0,un=0;const at=new Date().toISOString(),taken={};
+    go.disabled=true;let n=0,un=0;const at=new Date().toISOString(),taken={},tot=r.ok.length+r.upd.length;
     r.ok.forEach(p=>{const m=/^(.*)-(\d+)$/.exec(p.uc||'');if(m&&(taken[m[1]]||0)<+m[2])taken[m[1]]=+m[2];});r.ok.forEach(p=>{if(!p.uc)p.uc=nextUC(ucLetters(p.use,p.cat),taken);if(!p.grp)p.grp=ucPrefix(p.use,p.cat);});
+    const pg=progressDlg('Importing parts');
     try{
       for(let i=0;i<r.ok.length;i+=8){await Promise.all(r.ok.slice(i,i+8).map(async p=>{
         const ref=await S.db.collection('parts').add({uc:p.uc,grp:p.grp,name:p.name,spec:p.spec,cat:p.cat,code:p.code,use:p.use,unit:p.unit,loc:p.loc,supplier:p.supplier,min:p.min,price:p.price,qty:p.qty,createdAt:at});
         if(p.qty>0)await S.db.collection('part_moves').add({part:ref.id,name:pname(p),uc:p.uc,code:p.code,unit:p.unit,type:'in',qty:p.qty,bal:p.qty,use:'',note:'Opening stock (import)',by:w.by||'',at,taskId:''});
-        n++;}));toast('Adding… '+n+' of '+r.ok.length+'…');}
+        n++;}));pg.set((n+un)/tot*100,'Adding… '+n+' of '+r.ok.length+'…');}
       for(let i=0;i<r.upd.length;i+=8){await Promise.all(r.upd.slice(i,i+8).map(async u=>{
         const data={spec:u.spec,cat:u.cat,code:u.code,use:u.use,unit:u.unit,loc:u.loc,supplier:u.supplier,min:u.min,price:u.price,qty:u.qty};
         await S.db.doc('parts/'+u.id).update(data);
         const prevQ=Number(u.was.qty)||0;if(u.qty!==prevQ)await S.db.collection('part_moves').add({part:u.id,name:pname(u),uc:u.uc,code:u.code,unit:u.unit,type:'adj',qty:u.qty-prevQ,bal:u.qty,use:'',note:'Count fix (import update)',by:w.by||'',at,taskId:''});
-        un++;}));toast('Updating… '+un+' of '+r.upd.length+'…');}
-      toast((n?'Added '+n+' part'+(n===1?'':'s')+'. ':'')+(un?'Updated '+un+' part'+(un===1?'':'s')+'.':''));S.pf.view='stock';paintParts();}
-    catch(e){toast((n||un?'Stopped after '+n+' added, '+un+' updated. ':'')+(e&&e.message&&!e.code?e.message:dbErr(e)),true);go.disabled=false;}};
+        un++;}));pg.set((n+un)/tot*100,'Updating… '+un+' of '+r.upd.length+'…');}
+      pg.close();toast((n?'Added '+n+' part'+(n===1?'':'s')+'. ':'')+(un?'Updated '+un+' part'+(un===1?'':'s')+'.':''));S.pf.view='stock';paintParts();}
+    catch(e){pg.close();toast((n||un?'Stopped after '+n+' added, '+un+' updated. ':'')+(e&&e.message&&!e.code?e.message:dbErr(e)),true);go.disabled=false;}};
 }
 /* optional step when a maintenance task is marked done: which parts were used */
 function partsUsedDlg(taskName){
