@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v199';
+const APP_V='plant-v200';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5206,8 +5206,9 @@ async function partEdit(p){
 async function deleteAllParts(){
   if(!adminEff()){toast('Only the admin can delete all parts.',true);return;}
   const all=S.parts.slice();if(!all.length){toast('No parts to delete.',true);return;}
-  if(!await ask({title:'Delete all '+all.length+' spare parts?',msg:'This permanently removes every part from the stock list. Past stock movements and orders stay in their own history and are not affected.',ok:'Continue'}))return;
-  if(!await ask({title:'Last check',msg:'Really delete all '+all.length+' parts now? This cannot be undone — you would need to add or import them again.',ok:'Yes, delete all'}))return;
+  if(!await ask({title:'Delete all '+all.length+' spare parts?',msg:'This permanently removes every part from the stock list. Past stock movements and orders stay in their own history and are not affected. This cannot be undone.',ok:'Continue'}))return;
+  const adminPw=prompt('Type the admin password to confirm:');if(!adminPw)return;
+  try{await S.user.reauthPassword(adminPw);}catch(e){toast(e.message,true);return;}
   let done=0;
   try{
     for(let i=0;i<all.length;i+=20){await Promise.all(all.slice(i,i+20).map(p=>S.db.doc('parts/'+p.id).delete()));done=Math.min(done+20,all.length);toast('Deleting… '+done+' of '+all.length);}
