@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v201';
+const APP_V='plant-v202';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5533,11 +5533,12 @@ function parseTable(text){
 const IMP_ALIAS={uc:['uc','unique code','uc code'],grp:['item code','group','group code'],name:['name','item','item name','part','part name'],spec:['spec','size','rating','specification','remark','size / rating','size/rating','size / rating / model'],cat:['category','cat','type','group'],use:['used for','machine','for','used on'],unit:['unit','uom'],loc:['shelf','location','loc','shelf / location'],qty:['quantity','qty','stock','in stock','count'],min:['minimum','min','min stock','minimum stock','reorder level'],sup:['supplier','vendor'],code:['order code','order cod','code','part code','part number'],price:['price','unit price','price per unit']};
 const IMP_DEFAULT=['uc','grp','name','spec','cat','use','unit','loc','qty','min','sup','code','price'];
 function parseImport(text,updMode){
-  const ok=[],bad=[],dups=[],upd=[];
+  const ok=[],bad=[],dupsDb=[],dupsFile=[],upd=[];
   const key=(n,s)=>String(n).trim().toLowerCase()+'|'+String(s||'').trim().toLowerCase();
   const have=new Set(S.parts.map(p=>key(p.name,p.spec)));const haveUC=new Set(S.parts.map(p=>p.uc).filter(Boolean));
   const byKey={},byUC={};S.parts.forEach(p=>{byKey[key(p.name,p.spec)]=p;if(p.uc)byUC[p.uc]=p;});
-  const rows=parseTable(text);if(!rows.length)return {ok,bad,dups,upd};
+  const firstSeen={};/* key/uc -> line number of the first row in THIS file that claimed it */
+  const rows=parseTable(text);if(!rows.length)return {ok,bad,dupsDb,dupsFile,upd};
   let map=IMP_DEFAULT.slice(),start=0;
   const hdr=rows[0].map(x=>x.toLowerCase().replace(/\s+/g,' ').trim());
   const hits={};hdr.forEach((h,i)=>{for(const k in IMP_ALIAS){if(IMP_ALIAS[k].includes(h)&&hits[k]==null){hits[k]=i;break;}}});
@@ -5555,21 +5556,25 @@ function parseImport(text,updMode){
     const k=key(g.name,g.spec),uc=(g.uc||'').trim();
     const existing=(uc&&byUC[uc])||byKey[k];
     if(existing){
-      if(!updMode){dups.push(g.name);return;}
+      if(!updMode){dupsDb.push('Line '+ln+' ('+g.name+(g.spec?' '+g.spec:'')+'): already in stock'+(existing.uc?' as '+existing.uc:'')+'.');return;}
       upd.push({id:existing.id,was:existing,uc:existing.uc,grp:existing.grp||'',name:g.name,spec:g.spec||existing.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:(existing.price||0)});
       return;
     }
-    if(have.has(k)||(uc&&haveUC.has(uc))){dups.push(g.name);return;}
-    have.add(k);if(uc)haveUC.add(uc);
+    if(have.has(k)||(uc&&haveUC.has(uc))){dupsFile.push('Line '+ln+' ('+g.name+(g.spec?' '+g.spec:'')+'): same as line '+(firstSeen[uc&&haveUC.has(uc)?'uc:'+uc:k]||'?')+' in this file.');return;}
+    have.add(k);if(uc)haveUC.add(uc);firstSeen[k]=ln;if(uc)firstSeen['uc:'+uc]=ln;
     ok.push({uc,grp:g.grp||'',name:g.name,spec:g.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:0});
   });
-  return {ok,bad,dups,upd};
+  return {ok,bad,dupsDb,dupsFile,upd};
 }
 function bindImport(){
   const tx=$('#impTx'),out=$('#impOut'),go=$('#impGo'),um=$('#impUpd');
+  const lst=(items)=>'<ul class="small" style="margin:6px 0 0 18px;max-height:160px;overflow:auto">'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
   const upd=()=>{const t=tx.value;if(!t.trim()){out.innerHTML='';go.disabled=true;S.imp=null;return;}
     const r=S.imp=parseImport(t,!!(um&&um.checked));
-    out.innerHTML='<div class="row small"><span class="chip ok">'+r.ok.length+' ready to import</span>'+(r.upd.length?'<span class="chip acc">'+r.upd.length+' to update</span>':'')+(r.dups.length?'<span class="chip warn">'+r.dups.length+' already exist (skipped)</span>':'')+(r.bad.length?'<span class="chip bad">'+r.bad.length+' with problems (skipped)</span>':'')+'</div>'+(r.bad.length?'<ul class="small" style="margin:8px 0 0 18px">'+r.bad.slice(0,6).map(x=>'<li>'+esc(x)+'</li>').join('')+(r.bad.length>6?'<li>…and '+(r.bad.length-6)+' more</li>':'')+'</ul>':'');
+    out.innerHTML='<div class="row small"><span class="chip ok">'+r.ok.length+' ready to import</span>'+(r.upd.length?'<span class="chip acc">'+r.upd.length+' to update</span>':'')+(r.dupsFile.length?'<span class="chip warn">'+r.dupsFile.length+' duplicate rows in this file (skipped)</span>':'')+(r.dupsDb.length?'<span class="chip warn">'+r.dupsDb.length+' already in stock (skipped)</span>':'')+(r.bad.length?'<span class="chip bad">'+r.bad.length+' with problems (skipped)</span>':'')+'</div>'+
+      (r.dupsFile.length?'<div class="muted small" style="margin-top:8px">Duplicate rows in this file — only the first of each is kept:</div>'+lst(r.dupsFile):'')+
+      (r.dupsDb.length?'<div class="muted small" style="margin-top:8px">Already in stock'+(um&&um.checked?'':' — tick "Also update parts" above to update them instead of skipping')+':</div>'+lst(r.dupsDb):'')+
+      (r.bad.length?'<div class="muted small" style="margin-top:8px">Rows with problems:</div>'+lst(r.bad):'');
     go.disabled=!r.ok.length&&!r.upd.length;};
   tx.oninput=upd;$('#impClr').onclick=()=>{tx.value='';$('#impFn').textContent='';upd();};
   if(um)um.onchange=upd;
