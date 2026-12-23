@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.06';
+const APP_V='V2.07';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1746,7 +1746,9 @@ function paintPkForm(id){
   if(pkRo()){box.innerHTML='<div class="status">Yesterday: read only.</div>';const hs0=$('#pkc_'+id+' [data-pst]');if(hs0)hs0.disabled=true;const h0=$('#pkc_'+id+' [data-pn]');if(h0)h0.remove();return;}
   const ptv=e&&e.run!==false?v.ptype:(e?v.ptype:pkLastType(id));
   const l=e?editLeft(e):0;
-  box.innerHTML='<div class="pkrow1"><div class="pkpair"><div class="rawcell '+pkCls(id)+'">'+rawField(id,pp,v.pallets,false)+'</div><div class="rawcell '+pkCls(id)+'">'+rawField(id,pt,(ptv&&(pt.options||[]).indexOf(ptv)>=0)?ptv:'',false)+'</div></div><button type="button" class="btn pri big pksv" data-ps>Save</button></div>'+
+  const finDefault=e?(e.fin!=null?hm(e.fin):(S.pk.edit[id]?hm(pkKeyMin(S.pk.edit[id])):hm(nowMin()))):hm(nowMin());
+  const finField='<div class="rawcell '+pkCls(id)+'" style="grid-column:1/-1"><label class="fld" data-pkfin="'+id+'"><span class="fl">Pallet finished</span><span class="ir"><input type="time" id="pkFin_'+id+'" value="'+esc(finDefault)+'"></span><span class="hint">when it actually finished, if different from the saved time</span></label></div>';
+  box.innerHTML='<div class="pkrow1"><div class="pkpair"><div class="rawcell '+pkCls(id)+'">'+rawField(id,pp,v.pallets,false)+'</div><div class="rawcell '+pkCls(id)+'">'+rawField(id,pt,(ptv&&(pt.options||[]).indexOf(ptv)>=0)?ptv:'',false)+'</div>'+finField+'</div><button type="button" class="btn pri big pksv" data-ps>Save</button></div>'+
    (()=>{const nt=e&&e.run!==false?(e.note||''):'';return '<div class="pknw">'+(nt?'':'<button type="button" class="btn sm pknb" data-pnote>＋ Add note</button>')+'<label class="l pknl"'+(nt?'':' hidden')+'>Note<textarea class="pknote" placeholder="Anything unusual" style="min-height:52px">'+esc(nt)+'</textarea></label></div>';})()+'<div class="status" data-pm></div>';
   $$('.ir i',box).forEach(x=>{if(x.textContent==='cartons')x.textContent='ctn';});
   $$('option',box).forEach(o=>{const f=o.value;if(f){o.value=f;o.textContent=pkBrand(f);}});
@@ -1802,9 +1804,9 @@ function paintPkList(id){
     const canE=!ro&&!lead&&(adminEff()||leaderActive()||unlockOn()||editLeft(e)>0);const canDel=!ro&&!lead&&(adminEff()||editLeft(e)>0);const cls=(canE?'clk':'')+(e.run===false?' stp':'')+(S.pk.edit[id]===x.k?' sel':'');
     if(e.run===false)return '<tr class="'+cls+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+'</td><td colspan="2"><span class="chip bad" title="'+esc(e.why||'')+'">Stopped · '+(e.down||0)+' min</span> <span class="mono stt">'+esc(stopTimes(e))+'</span>'+nt+'</td><td>'+by+(canDel?'<button type="button" class="delstop" data-k="'+esc(x.k)+'" aria-label="Delete stoppage record">🗑</button>':'')+'</td><td class="n"></td></tr>';
     const c=num(v.pallets);if(c!=null)tot+=c;
-    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canDel?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all'))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
+    return '<tr class="'+cls+(gapShort(gaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(x.min)+(e.tEdit?' <span class="tedi" title="Time edited by '+esc(e.tEdit.by)+' at '+esc(pkAtTxt(e.tEdit.at))+' (was '+esc(e.tEdit.from)+')">⏱</span>':'')+(e.fin!=null&&e.fin!==x.min?'<span class="muted small" style="display:block;white-space:nowrap">fin '+hm(e.fin)+'</span>':'')+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canDel?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all'))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'')+'</td></tr>';}).join('');
   const pvRow=pv?'<tr class="pkprev" title="Last reading of the day before. Not counted."><td class="mono">'+hm(pv.min)+'</td><td class="mono">'+fmtN(num((pv.e.v||{}).pallets))+'</td><td>'+esc(pkBrand((pv.e.v||{}).ptype))+'</td><td><span class="chip">yesterday</span></td><td class="n"></td></tr>':'';
-  el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Time</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="5" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
+  el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Saved</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="5" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
   el.querySelectorAll('.delstop').forEach(b=>b.onclick=ev=>{ev.stopPropagation();(b.classList.contains('delgap')?pkDelGap:pkDelStop)(id,b.dataset.k);});
   el.querySelectorAll('.pktime').forEach(b=>b.onclick=ev=>{ev.stopPropagation();pkTimeAsk(id,b.dataset.k);});
   el.querySelectorAll('.pkmsg').forEach(b=>b.onclick=ev=>{ev.stopPropagation();const e=d.hours[b.dataset.note];if(!e)return;
@@ -1913,11 +1915,13 @@ async function pkSave(id,stop){
   const a=area(id),box=$('#pkf_'+id),e0=pkEntry(id),run=!stop;
   const cin=rawCtl2(box,id,'pallets'),tin=rawCtl2(box,id,'ptype');
   const n=num(cin.value),ty=(tin.value||'').trim()||null;
+  const finIn=run?$('#pkFin_'+id,box):null;
   if(run){
     const bad=[];
     cin.closest('.fld').classList.toggle('need',n==null);if(n==null)bad.push('Cartons completed');
     tin.closest('.fld').classList.toggle('need',!ty);if(!ty)bad.push('Production type');
     if(bad.length){const f=(n==null?cin:tin);if(f&&f.focus)f.focus();toast('Fill: '+bad.join(', ')+'. Or press Stopped if the line is stopped.',true);return;}
+    if(finIn&&finIn.value&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(finIn.value)){finIn.closest('.fld').classList.add('need');finIn.focus();toast('Type a valid pallet finished time (like 14:05), or leave it as is.',true);return;}
   }
   const what='Save '+(e0?'changes to ':'')+'the production of '+a.name+'?'+(stop?' (Line stopped '+stop.stopAt+' to '+stop.startAt+')':'');
   let who;
@@ -1928,11 +1932,17 @@ async function pkSave(id,stop){
   let key,min;
   if(S.pk.edit[id]&&e1){key=S.pk.edit[id];min=key.charAt(0)==='s'?Math.floor(Number(key.slice(1))/60):Number(key.slice(1));}
   else{const d=new Date(),sec=d.getHours()*3600+d.getMinutes()*60+d.getSeconds();key='s'+sec;min=Math.floor(sec/60);}
+  let fin=null;
+  if(run&&finIn&&finIn.value){
+    fin=Number(finIn.value.slice(0,2))*60+Number(finIn.value.slice(3,5));
+    if(fin>min+1){finIn.closest('.fld').classList.add('need');finIn.focus();toast('Pallet finished time cannot be after the saved time ('+hm(min)+').',true);return;}
+    if(min-fin>180){finIn.closest('.fld').classList.add('need');finIn.focus();toast('Pallet finished time can be at most 3 hours before the saved time. Ask a shift leader if it needs to go further back.',true);return;}
+  }
   const nowIso=new Date().toISOString();
   const v=Object.assign({},e1&&e1.v||{});a.params.forEach(p=>{if(!(p.id in v))v[p.id]=null;});
   v.pallets=n;v.ptype=ty;
   const alarms=0;
-  const obj=Object.assign({},e1||{},{v:v,run:run,down:run?0:stop.down,why:run?'':stop.why,note:run?($('.pknote',box).value||'').trim():stop.note,shift:(e1&&e1.shift)?e1.shift:pkShiftNow(),stopAt:run?'':stop.stopAt,startAt:run?'':stop.startAt,alarms:alarms,empty:0});
+  const obj=Object.assign({},e1||{},{v:v,run:run,down:run?0:stop.down,why:run?'':stop.why,note:run?($('.pknote',box).value||'').trim():stop.note,shift:(e1&&e1.shift)?e1.shift:pkShiftNow(),stopAt:run?'':stop.stopAt,startAt:run?'':stop.startAt,alarms:alarms,empty:0,fin:run?fin:null});
   if(e1){obj.editedAt=nowIso;obj.editedBy=who.name;}
   else{obj.by=who.name;obj.byId=who.id||null;obj.at=nowIso;obj.late=false;if(pkYdayOpen())obj.gr=1;else delete obj.gr;}
   const sb=$('[data-ps]',box);if(sb)sb.disabled=true;
