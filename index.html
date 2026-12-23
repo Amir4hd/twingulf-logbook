@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v202';
+const APP_V='plant-v203';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5514,7 +5514,7 @@ async function poCsv(){
 /* import a parts list pasted from Excel, or loaded from a .csv file */
 function importHTML(){
   const adm=adminEff();
-  return '<section class="card"><h2>Import parts list</h2><p class="muted small" style="margin:4px 0 8px">Choose a <b>.csv</b> file, or copy rows from Excel and paste them below. With a heading row, columns are found by their names (<b>UC, Item code, Name, Spec, Category, Used for, Unit, Shelf, Quantity, Minimum, Supplier, Order code'+(adm?', Price':'')+'</b>). Without a heading row, use that order. A part without a UC gets one automatically.</p>'+(adm?'<label class="row" style="margin:0 0 8px;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="impUpd" style="width:20px;height:20px"><span class="small">Also <b>update</b> parts that already exist (matched by UC or by name and size) — overwrites their category, shelf, minimum, supplier, order code, unit, price and quantity from the file. Leave unticked to only add new parts and leave existing ones untouched.</span></label>':'')+'<div class="row" style="margin-bottom:8px"><label class="btn" style="cursor:pointer">Choose .csv file<input type="file" id="impFile" accept=".csv,.tsv,.txt,text/csv" hidden></label><span class="muted small" id="impFn"></span></div><textarea id="impTx" rows="6" style="width:100%;font:13px/1.4 var(--f-m,monospace)" placeholder="UC&#9;Item code&#9;Name&#9;Spec&#9;Category&#9;Used for&#9;Unit&#9;Shelf&#9;Quantity&#9;Minimum&#9;Supplier&#9;Order code"></textarea><div id="impOut" style="margin-top:10px"></div><div class="row" style="margin-top:10px"><button class="btn pri" id="impGo" disabled>Import</button><button class="btn" id="impClr">Clear</button></div></section>';
+  return '<section class="card"><h2>Import parts list</h2><p class="muted small" style="margin:4px 0 8px">Choose a <b>.csv</b> file, or copy rows from Excel and paste them below. With a heading row, columns are found by their names (<b>UC, Item code, Name, Spec, Category, Used for, Unit, Shelf, Quantity, Minimum, Supplier, Order code'+(adm?', Price':'')+'</b>). Without a heading row, use that order. If there is no usable Category or Used for column, they are worked out from the Item code (e.g. <b>SP-PP-EL</b> = Electrical, Pasta Plant; <b>CO-...-CO</b> = Consumable). A part without a UC gets one automatically.</p>'+(adm?'<label class="row" style="margin:0 0 8px;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="impUpd" style="width:20px;height:20px"><span class="small">Also <b>update</b> parts that already exist (matched by UC or by name and size) — overwrites their category, shelf, minimum, supplier, order code, unit, price and quantity from the file. Leave unticked to only add new parts and leave existing ones untouched.</span></label>':'')+'<div class="row" style="margin-bottom:8px"><label class="btn" style="cursor:pointer">Choose .csv file<input type="file" id="impFile" accept=".csv,.tsv,.txt,text/csv" hidden></label><span class="muted small" id="impFn"></span></div><textarea id="impTx" rows="6" style="width:100%;font:13px/1.4 var(--f-m,monospace)" placeholder="UC&#9;Item code&#9;Name&#9;Spec&#9;Category&#9;Used for&#9;Unit&#9;Shelf&#9;Quantity&#9;Minimum&#9;Supplier&#9;Order code"></textarea><div id="impOut" style="margin-top:10px"></div><div class="row" style="margin-top:10px"><button class="btn pri" id="impGo" disabled>Import</button><button class="btn" id="impClr">Clear</button></div></section>';
 }
 function parseTable(text){
   text=String(text).replace(/^﻿/,'');
@@ -5547,22 +5547,32 @@ function parseImport(text,updMode){
   const useOf=s=>{const t=String(s||'').trim().toLowerCase();if(!t)return 'general';const m=PART_FOR.find(x=>x[0]===t||x[1].toLowerCase()===t||(AREA_CODE[x[0]]||'').toLowerCase()===t);return m?m[0]:'general';};
   const catOfS=s=>{const t=String(s||'').trim().toLowerCase();if(!t)return 'Other';return PART_CATS.find(x=>x.toLowerCase()===t)||'Other';};
   const num=s=>{const t=String(s==null?'':s).trim().replace(/\s/g,'').replace(/,(?=\d{3}\b)/g,'').replace(',','.');if(t===''||t==='-')return 0;const n=Number(t);return isFinite(n)&&n>=0?n:NaN;};
+  /* fallback when the file has no usable Category/Used for columns: decode them from a group/item-code
+     like "SP-PP-EL" (Spare, Pasta Plant, Electrical) or "CO-SP-CO" (…, Consumable), using the same
+     letter codes the app itself generates (CAT_CODE/AREA_CODE). First segment is ignored. */
+  const decodeGrp=s=>{let cat='',use='';String(s||'').split(/[-.\s]+/).filter(Boolean).slice(1).forEach(seg=>{
+      const su=seg.toUpperCase();
+      for(const k in CAT_CODE){if(CAT_CODE[k].toUpperCase()===su){cat=k;break;}}
+      for(const k in AREA_CODE){if(AREA_CODE[k].toUpperCase()===su){use=k;break;}}
+    });return {cat,use};};
   rows.slice(start).forEach((c,i)=>{
     const g={};map.forEach((k,j)=>{if(k)g[k]=c[j]==null?'':c[j];});
     const ln=i+start+1;
     if(!g.name){bad.push('Line '+ln+': the name is empty.');return;}
     const q=num(g.qty),m=num(g.min),pr=num(g.price);
     if(isNaN(q)||isNaN(m)||isNaN(pr)){bad.push('Line '+ln+' ('+g.name+'): quantity, minimum or price is not a number.');return;}
+    let cat=catOfS(g.cat),use=useOf(g.use);
+    if(!String(g.cat||'').trim()&&!String(g.use||'').trim()&&g.grp){const dec=decodeGrp(g.grp);if(dec.cat)cat=dec.cat;if(dec.use)use=dec.use;}
     const k=key(g.name,g.spec),uc=(g.uc||'').trim();
     const existing=(uc&&byUC[uc])||byKey[k];
     if(existing){
       if(!updMode){dupsDb.push('Line '+ln+' ('+g.name+(g.spec?' '+g.spec:'')+'): already in stock'+(existing.uc?' as '+existing.uc:'')+'.');return;}
-      upd.push({id:existing.id,was:existing,uc:existing.uc,grp:existing.grp||'',name:g.name,spec:g.spec||existing.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:(existing.price||0)});
+      upd.push({id:existing.id,was:existing,uc:existing.uc,grp:existing.grp||'',name:g.name,spec:g.spec||existing.spec||'',cat,code:g.code||'',use,unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:(existing.price||0)});
       return;
     }
     if(have.has(k)||(uc&&haveUC.has(uc))){dupsFile.push('Line '+ln+' ('+g.name+(g.spec?' '+g.spec:'')+'): same as line '+(firstSeen[uc&&haveUC.has(uc)?'uc:'+uc:k]||'?')+' in this file.');return;}
     have.add(k);if(uc)haveUC.add(uc);firstSeen[k]=ln;if(uc)firstSeen['uc:'+uc]=ln;
-    ok.push({uc,grp:g.grp||'',name:g.name,spec:g.spec||'',cat:catOfS(g.cat),code:g.code||'',use:useOf(g.use),unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:0});
+    ok.push({uc,grp:g.grp||'',name:g.name,spec:g.spec||'',cat,code:g.code||'',use,unit:g.unit||'pcs',loc:g.loc||'',qty:q,min:m,supplier:g.sup||'',price:adm?pr:0});
   });
   return {ok,bad,dupsDb,dupsFile,upd};
 }
