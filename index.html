@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.10';
+const APP_V='V2.11';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1747,8 +1747,8 @@ function paintPkForm(id){
   const ptv=e&&e.run!==false?v.ptype:(e?v.ptype:pkLastType(id));
   const l=e?editLeft(e):0;
   const finDefault=e?(e.fin!=null?hm(e.fin):(S.pk.edit[id]?hm(pkKeyMin(S.pk.edit[id])):hm(nowMin()))):hm(nowMin());
-  const finField='<div class="pkrow2" style="display:flex;align-items:center;gap:12px;margin-top:10px"><div class="rawcell '+pkCls(id)+'" style="flex:1;min-width:0"><label class="fld" data-pkfin="'+id+'"><span class="fl">Pallet finished</span><span class="ir"><input type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" autocomplete="off" id="pkFin_'+id+'" value="'+esc(finDefault)+'"></span><span class="hint">when it actually finished, if different from the saved time</span></label></div><button type="button" class="btn pri big pksv" data-ps>Save</button></div>';
-  box.innerHTML='<div class="pkrow1"><div class="pkpair"><div class="rawcell '+pkCls(id)+'">'+rawField(id,pp,v.pallets,false)+'</div><div class="rawcell '+pkCls(id)+'">'+rawField(id,pt,(ptv&&(pt.options||[]).indexOf(ptv)>=0)?ptv:'',false)+'</div></div></div>'+finField+
+  const finField='<div class="rawcell '+pkCls(id)+'" style="flex:1 1 150px;min-width:140px"><label class="fld" data-pkfin="'+id+'"><span class="fl">Pallet finished</span><span class="ir"><input type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" autocomplete="off" id="pkFin_'+id+'" value="'+esc(finDefault)+'"></span><span class="hint">when it actually finished, if different</span></label></div>';
+  box.innerHTML='<div class="pkrow1" style="flex-wrap:wrap"><div class="rawcell '+pkCls(id)+'" style="flex:1 1 150px;min-width:140px">'+rawField(id,pp,v.pallets,false)+'</div><div class="rawcell '+pkCls(id)+'" style="flex:1 1 150px;min-width:140px">'+rawField(id,pt,(ptv&&(pt.options||[]).indexOf(ptv)>=0)?ptv:'',false)+'</div>'+finField+'<button type="button" class="btn pri big pksv" style="flex:0 0 auto" data-ps>Save</button></div>'+
    (()=>{const nt=e&&e.run!==false?(e.note||''):'';return '<div class="pknw">'+(nt?'':'<button type="button" class="btn sm pknb" data-pnote>＋ Add note</button>')+'<label class="l pknl"'+(nt?'':' hidden')+'>Note<textarea class="pknote" placeholder="Anything unusual" style="min-height:52px">'+esc(nt)+'</textarea></label></div>';})()+'<div class="status" data-pm></div>';
   $$('.ir i',box).forEach(x=>{if(x.textContent==='cartons')x.textContent='ctn';});
   $$('option',box).forEach(o=>{const f=o.value;if(f){o.value=f;o.textContent=pkBrand(f);}});
