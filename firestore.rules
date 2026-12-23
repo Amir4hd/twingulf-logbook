@@ -62,6 +62,9 @@ service cloud.firestore {
     match /presence/{id} { allow read, write: if signedIn(); }
     match /sessions/{id} { allow read, write: if signedIn(); }
 
+    // Push notification subscriptions (phone push for Press -> Packaging messages etc). Admin only for now.
+    match /push_subscriptions/{id} { allow read, create, update, delete: if isAdmin(); }
+
     // My Workspace (Logistics): private tasks and lists, only the owner's own account can read or write them.
     // Only these three places exist, so no other nested data can be created (the nightly backup lists them every night).
     // Saving pauses while a restore runs (lgOpen, Logistics part below).
