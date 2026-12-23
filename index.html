@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='plant-v203';
+const APP_V='plant-v204';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -3877,6 +3877,39 @@ function ensureNoticeSub(){
   },e=>toast(dbErr(e),true)));
 }
 
+/* ---- push notifications (admin's own phone, e.g. for Press -> Packaging messages) ---- */
+const PUSH_VAPID_PUBLIC='BBmnppLb72VLvFGkQO4v3r38xQ3j_xNcbTuy3WVA8srPfbLAiqUunP1oQozmzbQ0ffY71XTgdsmizpNiw1fF3TY';
+function urlB64ToU8(s){const pad='='.repeat((4-s.length%4)%4);const b64=(s+pad).replace(/-/g,'+').replace(/_/g,'/');const bin=atob(b64);const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
+async function pushSub(){
+  if(!('serviceWorker' in navigator)||!('PushManager' in window))return null;
+  try{const reg=await navigator.serviceWorker.ready;return await reg.pushManager.getSubscription();}catch(e){return null;}
+}
+async function pushEnable(){
+  if(!('Notification' in window)||!('serviceWorker' in navigator)||!('PushManager' in window)){toast('Push notifications are not supported on this device/browser.',true);return;}
+  try{
+    const perm=await Notification.requestPermission();
+    if(perm!=='granted'){toast('Notifications were not allowed. Check the site settings for this page.',true);return;}
+    const reg=await navigator.serviceWorker.ready;
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlB64ToU8(PUSH_VAPID_PUBLIC)});
+    const j=sub.toJSON();
+    await S.db.collection('push_subscriptions').add({endpoint:j.endpoint,p256dh:j.keys.p256dh,auth:j.keys.auth,by:'Admin',dev:DEV(),ts:new Date().toISOString()});
+    toast('Push notifications are on for this phone.');
+    paintDevices();
+  }catch(e){toast('Could not turn on push notifications: '+(e&&e.message?e.message:e),true);}
+}
+async function pushDisable(){
+  try{
+    const sub=await pushSub();
+    if(sub){
+      try{const snap=await S.db.collection('push_subscriptions').where('endpoint','==',sub.endpoint).get();for(const d of snap.docs)await d.ref.delete();}catch(e2){}
+      await sub.unsubscribe();
+    }
+    toast('Push notifications are off for this phone.');
+    paintDevices();
+  }catch(e){toast('Could not turn off push notifications: '+(e&&e.message?e.message:e),true);}
+}
+
 /* ---- devices online (admin) ---- */
 function devOnlineCount(){
   const T=x=>new Date(x.sts||x.ts).getTime(),seen={};
@@ -3886,8 +3919,13 @@ function devOnlineCount(){
   return all.filter(x=>ref-T(x)<=180000&&x.ready!==false).length;
 }
 function paintDevBadge(){const b=$('#devBadge');if(!b)return;const n=devOnlineCount();b.hidden=!n;b.textContent=n;b.title=n+' device'+(n===1?'':'s')+' online';}
-function paintDevices(){
+async function paintDevices(){
   const el=$('#devBody');if(!el)return;
+  const sub=await pushSub(),perm=('Notification' in window)?Notification.permission:'unsupported';
+  const pushOn=!!sub&&perm==='granted';
+  const pushCard='<section class="card"><div class="row" style="justify-content:space-between;align-items:center"><div><h2 style="margin:0">Push notifications</h2><div class="muted small">Get a notification on this phone for Press to packaging messages, even when the app is in the background.</div></div>'+
+    (perm==='unsupported'?'<span class="chip">Not supported here</span>':pushOn?'<button type="button" class="btn sm" id="pushOff">Turn off on this phone</button>':'<button type="button" class="btn pri sm" id="pushOn">Turn on for this phone</button>')+
+    '</div>'+(perm==='denied'?'<div class="muted small" style="margin-top:6px">Notifications are blocked for this site. Allow them in the browser\'s site settings, then try again.</div>':'')+'</section>';
   const T=x=>new Date(x.sts||x.ts).getTime();
   const seen={};(S.devs||[]).filter(x=>x&&(x.sts||x.ts)).forEach(x=>{const k=x.email+'|'+x.dev;if(!seen[k]||T(x)>T(seen[k]))seen[k]=x;}); /* one row per device */
   const all=Object.keys(seen).map(k=>seen[k]);
@@ -3906,7 +3944,7 @@ function paintDevices(){
   const rowH=x=>{const k=st(x),me=x.dev===DEV()&&x.sid===SID(),bt=x.batt!=null?'<span class="dvbt'+(x.batt<=20?' low':'')+'">'+esc(x.batt)+'%</span>':'<span class="dvbt">–</span>';
     return '<div class="dvt-r dv-'+k+'"><i class="dot dt-'+k+'"></i><div class="dvt-n"><b>'+esc(plName(x.place))+'</b><span class="muted small">'+esc(un(x.email))+(x.model?' · '+esc(devFriendly(x.model)):'')+' · device '+esc(String(x.dev||'').slice(-4))+(me?' · <span class="chip acc">this device</span>':'')+'</span></div><div class="dvt-s small">'+(k==='on'?'Online':k==='wait'?'Sign-in screen':'Offline')+' · '+esc(rel(age(x)))+'</div>'+bt+(me?'<span></span>':'<button type="button" class="btn sm ghost" data-kill="'+esc(x.id)+'">Log out</button>')+'</div>';};
   const idle=order.filter(pl=>!rows.some(x=>x.place===pl));
-  let h='<section class="card dvbar"><div class="dvpill"><i class="dot dt-on"></i><b>'+nOn+'</b> online</div>'+(nWt?'<div class="dvpill"><i class="dot dt-wait"></i><b>'+nWt+'</b> at sign-in</div>':'')+'<span class="sp"></span><span class="muted small">Updates by itself</span><button type="button" class="btn sm bad" id="dvAll"'+(others?'':' disabled')+'>Log out all other devices</button></section>'+
+  let h=pushCard+'<section class="card dvbar"><div class="dvpill"><i class="dot dt-on"></i><b>'+nOn+'</b> online</div>'+(nWt?'<div class="dvpill"><i class="dot dt-wait"></i><b>'+nWt+'</b> at sign-in</div>':'')+'<span class="sp"></span><span class="muted small">Updates by itself</span><button type="button" class="btn sm bad" id="dvAll"'+(others?'':' disabled')+'>Log out all other devices</button></section>'+
     '<section class="card dvt">'+(sorted.length?sorted.map(rowH).join(''):'<div class="empty">No device has signed in yet.</div>')+'</section>'+
     (idle.length?'<div class="dvidle muted small">Not signed in yet: '+idle.map(pl=>'<span class="chip">'+esc(plName(pl))+'</span>').join(' ')+'</div>':'');
   el.innerHTML=h;
@@ -3918,6 +3956,8 @@ function paintDevices(){
   };
   $$('[data-kill]',el).forEach(b=>b.onclick=()=>kill([b.dataset.kill],'This device will be signed out and needs the account email and password to sign in again.'));
   const ba=$('#dvAll',el);if(ba)ba.onclick=()=>{const ids=rows.filter(x=>st(x)!=='off'&&!(x.dev===DEV()&&x.sid===SID())).map(x=>x.id);if(!ids.length)return;kill(ids,ids.length+' device'+(ids.length>1?'s':'')+' will be signed out. Your own device stays signed in.');};
+  const pOn=$('#pushOn',el);if(pOn)pOn.onclick=pushEnable;
+  const pOff=$('#pushOff',el);if(pOff)pOff.onclick=pushDisable;
 }
 function paintNtTab(){
   const el=$('#ntBody');if(!el)return;
@@ -4116,6 +4156,7 @@ async function sendNotice(){
     }else{
       const sp=stick?stickPrev(null,null):null,sd=sp?Number(stick)-Number(sp.stick):null;const doc={from:S.areaId,to:to,die:die,stopFrom:f,stopTo:t,stick:stick,stickD:(sd==null||isNaN(sd))?null:sd,reason:why,details:dt,text:why+(dt?': '+dt:''),arriveAt:d.toISOString(),by:who.name,ts:new Date().toISOString(),status:'open'};
       await S.db.collection('notices').add(doc);endNtEdit();toast('Saved. Packaging receives it in '+ntEditMin()+' min. Until then you can edit or delete it.');
+      fetch('/api/push-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'Message from Press',body:base,url:'/'})}).catch(()=>{}); /* best-effort phone push; never blocks or alarms on failure */
       if(die&&DIE_LINES.indexOf(S.areaId)>=0){try{const at=(t&&/^\d\d:\d\d$/.test(t))?(()=>{const x=new Date();x.setHours(Number(t.slice(0,2)),Number(t.slice(3,5)),0,0);if(x.getTime()>Date.now()+5*60000)x.setDate(x.getDate()-1);return x;})():new Date();if((why==='DI change'||!(dieInfo(S.areaId).cur&&dieInfo(S.areaId).cur.die===die))&&!dieDup(S.areaId,die,at.toISOString()))await dieAdd(S.areaId,'die',die,at.toISOString(),who,{src:'message'});}catch(e2){}}
     }
     if(warn.length)showBar('<span class="tx">NO CONNECTION: '+esc(warn.join(' and '))+'. Go to the packaging team and tell them about the stop yourself.</span>');
