@@ -18,7 +18,7 @@ self.addEventListener('fetch',e=>{
 self.addEventListener('push',e=>{
   let data={title:'Twin Gulf Plant Logbook',body:'New message'};
   try{if(e.data){const j=e.data.json();if(j&&typeof j==='object')Object.assign(data,j);}}catch(e2){}
-  e.waitUntil(self.registration.showNotification(data.title,{body:data.body,icon:'icon-192.png',badge:'icon-badge-96.png',tag:'plant-logbook',renotify:true,data:{url:data.url||'./'}}));
+  e.waitUntil(self.registration.showNotification(data.title,{body:data.body,icon:'icon-192.png',badge:'icon-badge-96.png',color:'#154a3c',tag:'plant-logbook',renotify:true,data:{url:data.url||'./'}}));
 });
 self.addEventListener('notificationclick',e=>{
   e.notification.close();
