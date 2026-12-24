@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.12';
+const APP_V='V2.13';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1766,6 +1766,21 @@ function paintPkForm(id){
   const hs=$('#pkc_'+id+' [data-pst]');if(hs){hs.disabled=false;hs.onclick=async()=>{const sv=await pkStopDlg(id,e&&e.run===false?e:null);if(sv)pkSave(id,sv);};}
   const finInp=$('#pkFin_'+id,box);if(finInp)finInp.onclick=()=>pkFinDlg(id,finInp);
 }
+/* Keeps the Pallet-finished box's live "now" default ticking forward on its own, like the header
+   clock, instead of only updating whenever something else happens to re-render the form. Never
+   calls paintPkForm (which would wipe out in-progress Cartons/Type typing) - it only ever touches
+   the input's own .value, and only while it's still showing the live default (not an operator's
+   own draft and not an already-saved entry's stored time). */
+function pkTickFin(){
+  if(!S.pk||S.view!=='packm')return;
+  PKL.forEach(id=>{
+    if(S.pk.edit[id])return;
+    if(S.pk.finDraft&&S.pk.finDraft[id]!=null)return;
+    const inp=document.getElementById('pkFin_'+id);if(!inp)return;
+    inp.value=hm(nowMin());
+  });
+}
+setInterval(pkTickFin,15000);
 /* Turns a plain text field into an easy HH:MM entry: plain numeric keyboard (no fiddly circular
    picker), auto-inserts the colon as the operator types (e.g. typing 1954 becomes 19:54). */
 function wireTimeText(inp){
