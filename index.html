@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.13';
+const APP_V='V2.14';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5050,9 +5050,13 @@ function scanDlg(o){
   });
 }
 let scanBusy=false;
-async function scanPart(){if(scanBusy||$('#scn'))return;scanBusy=true;try{await scanPart0();}finally{scanBusy=false;}}
+/* Tapping Scan QR from the home screen used to feel unresponsive: nothing on screen changed
+   while it silently re-fetched the whole parts list over the network (even when it already had
+   a perfectly good copy), so people tapped it several times. Now it shows a toast the instant
+   it's tapped, and only fetches the parts list when it genuinely doesn't have one yet. */
+async function scanPart(){if(scanBusy||$('#scn'))return;scanBusy=true;toast('Opening the scanner…');try{await scanPart0();}finally{scanBusy=false;}}
 async function scanPart0(){
-  if(S.view!=='mplace'||!S.parts.length){try{const sn=await S.db.collection('parts').limit(1500).get();S.parts=sn.docs.map(d=>Object.assign({id:d.id},d.data()));}catch(e){toast(dbErr(e),true);return;}}
+  if(!S.parts.length){try{const sn=await S.db.collection('parts').limit(1500).get();S.parts=sn.docs.map(d=>Object.assign({id:d.id},d.data()));}catch(e){toast(dbErr(e),true);return;}}
   let p=await scanDlg();if(!p)return;
   let act;
   for(;;){
