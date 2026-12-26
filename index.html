@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.14';
+const APP_V='V2.17';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -3033,7 +3033,7 @@ function renderArea(){
   const legend=a.timed?'':'<div class="strip" id="strip" style="margin-top:14px"></div>';
   $('#main').innerHTML=
    '<div class="card hcard"><div class="row hhead" style="justify-content:space-between;align-items:flex-start"><div>'+(a.timed?'':'<div class="eyebrow">Hourly reading</div>')+'<div class="row" style="gap:12px;flex-wrap:wrap"><h2>'+esc(a.name)+(a.timed?' · timed entries':'')+'</h2>'+(isLineTog(a)?'<span class="row" id="lineCtl" style="gap:8px;flex-wrap:wrap"></span>':'')+'</div><div class="muted small" id="whenLine"></div></div>'+(DIE_LINES.indexOf(a.id)>=0?'<div id="dieBox" class="diehead"></div>':'')+
-   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>':'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div>'+(prHrOn()&&PRESS3.indexOf(a.id)>=0?'<div id="prDots" class="prdots"></div>':'')+'</div>')))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
+   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>':(PRESS3.indexOf(a.id)>=0?(prHrOn()?'<div id="prDots" class="prdots"></div>':''):'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div></div>'))))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
    '<div id="pinMsg"></div>'+noticeBoxHTML(a)+
    
    (!hasCard(a)?'':'<section class="card" id="hourCard"><div class="ebar" id="eBar"></div><div id="hourView"></div></section>')+
@@ -3652,6 +3652,7 @@ function setRd(d){
 }
 function rdBar(){
   if(adminEff())return '';
+  if(PRESS3.indexOf(S.areaId)>=0&&!(S.dev&&S.dev.place==='all'))return '<div class="seg" id="prDayTog" style="margin:0 0 10px;flex-wrap:wrap">'+[6,5,4,3,2,1,0].map(n=>{const ds=addDays(S.today,-n),sel=S.date===ds;return '<button type="button" class="btn sm'+(sel?' pri':'')+'" data-off="'+n+'">'+(n===0?'Today':DOW[dowOf(ds)])+'</button>';}).join('')+'</div>';
   return '<div class="seg" id="rdTog" style="margin:0 0 10px"><button type="button" class="btn sm'+(S.rd==='yday'?'':' pri')+'" data-d="today">Today</button><button type="button" class="btn sm'+(S.rd==='yday'?' pri':'')+'" data-d="yday">Yesterday</button></div>';
 }
 function shiftBoxes(el){
@@ -3672,7 +3673,10 @@ function shiftBoxes(el){
   });
   t.replaceWith(wrap);
 }
-function bindRd(){$$('#rdTog button').forEach(b=>b.onclick=()=>{if((S.rd||'today')!==b.dataset.d)setRd(b.dataset.d);else refreshRecent();$$('#rdTog button').forEach(x=>x.classList.toggle('pri',x===b));});}
+function bindRd(){
+  if($('#prDayTog')){$$('#prDayTog button').forEach(b=>b.onclick=()=>{const v=addDays(S.today,-Number(b.dataset.off));if(S.date===v)return;S.date=v;S.day=null;S.editKey=null;if(v===S.today&&ordH(S.hour)>ordH(nowH()))S.hour=nowH();S.dirty=false;$$('#prDayTog button').forEach(x=>x.classList.toggle('pri',x===b));subDay();refreshStrip();renderForm();refreshRecent();});return;}
+  $$('#rdTog button').forEach(b=>b.onclick=()=>{if((S.rd||'today')!==b.dataset.d)setRd(b.dataset.d);else refreshRecent();$$('#rdTog button').forEach(x=>x.classList.toggle('pri',x===b));});
+}
 const gapOf=list=>{const m={};list.filter(x=>!(x.e&&(x.e.ovr||x.e.run===false))).forEach((x,i,arr)=>{if(i>0){const d=ordMin(x)-ordMin(arr[i-1]);if(d>=0)m[x.k]=d;}});return m;};
 const gapTxt=d=>d==null?'':d+' min';
 const gapShort=d=>{const m=Number(S.cfg.gapWarnMin);return d!=null&&m>0&&d<m;};
