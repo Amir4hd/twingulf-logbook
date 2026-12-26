@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.14';
+const APP_V='V2.15';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -3033,7 +3033,7 @@ function renderArea(){
   const legend=a.timed?'':'<div class="strip" id="strip" style="margin-top:14px"></div>';
   $('#main').innerHTML=
    '<div class="card hcard"><div class="row hhead" style="justify-content:space-between;align-items:flex-start"><div>'+(a.timed?'':'<div class="eyebrow">Hourly reading</div>')+'<div class="row" style="gap:12px;flex-wrap:wrap"><h2>'+esc(a.name)+(a.timed?' · timed entries':'')+'</h2>'+(isLineTog(a)?'<span class="row" id="lineCtl" style="gap:8px;flex-wrap:wrap"></span>':'')+'</div><div class="muted small" id="whenLine"></div></div>'+(DIE_LINES.indexOf(a.id)>=0?'<div id="dieBox" class="diehead"></div>':'')+
-   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>':'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div>'+(prHrOn()&&PRESS3.indexOf(a.id)>=0?'<div id="prDots" class="prdots"></div>':'')+'</div>')))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
+   '<div class="row">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'"></label>':(a.timed?'':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>':(PRESS3.indexOf(a.id)>=0?'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><label class="l" style="width:170px">Date (last 7 days, view only)<input type="date" id="fDate" value="'+S.date+'" max="'+S.today+'" min="'+addDays(S.today,-7)+'"></label>'+(prHrOn()?'<div id="prDots" class="prdots"></div>':'')+'</div>':'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px"><div class="daychip"><small>Production day</small><b>'+esc(S.date)+'</b></div></div>'))))+(a.timed&&adminEff()?'<button type="button" class="btn" id="newEntry" style="align-self:flex-end">New entry</button>':'')+'</div></div>'+legend+'</div>'+
    '<div id="pinMsg"></div>'+noticeBoxHTML(a)+
    
    (!hasCard(a)?'':'<section class="card" id="hourCard"><div class="ebar" id="eBar"></div><div id="hourView"></div></section>')+
