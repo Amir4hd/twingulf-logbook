@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.17';
+const APP_V='V2.18';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -2862,16 +2862,25 @@ async function msgSoundToggle(id){
   const m=(S.amsgs||[]).find(x=>x.id===id);if(!m)return;
   try{await msgWrite((S.amsgs||[]).map(x=>x.id===id?Object.assign({},x,{sound:x.sound===false}):x));toast(m.sound===false?'Sound turned on for this message.':'Sound turned off for this message.');msgRefresh();}catch(e){toast(dbErr(e),true);}
 }
+/* Packaging tablets only: a mandatory reminder to change the printer's date, from 7:00 on the 1st of each month until it's confirmed. Re-arms itself next month automatically (its version is the month's first-of-month timestamp). */
+function printerDateMsg(){
+  if(!(S.dev&&S.dev.place==='pack'))return null;
+  const now=new Date();
+  if(now.getDate()===1&&now.getHours()<7)return null;
+  const ver=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-01T07:00:00.000Z';
+  return {id:'__printerDate',kind:'must',sys:true,to:PKL,sound:true,at:ver,text:'A new month has started — change the date printed on the packaging line to today\'s date before continuing.'};
+}
 function paintMmBlock(){
   const p=S.dev&&S.dev.place;
   const list=p&&p!=='admin'?(S.amsgs||[]).filter(m=>m.kind==='must'&&mmMine(m)&&!msgAck(m,p)).sort((a,b)=>a.at<b.at?-1:1):[];
+  const pdm=printerDateMsg();if(pdm&&!msgAck(pdm,p))list.push(pdm);
   let w=$('#mmBlock');
   if(!list.length){if(w)w.remove();return;}
   const m=list[0],key=m.id+'|'+msgVer(m);
   if(w&&w.dataset.key===key){const c=$('#mmCount',w);if(c)c.textContent=list.length>1?'1 of '+list.length+' waiting':'';return;}
   if(w)w.remove();
   w=document.createElement('div');w.id='mmBlock';w.className='ovl';w.dataset.key=key;w.style.zIndex=56;
-  w.innerHTML='<div class="dlg ntblk" role="alertdialog" aria-modal="true"><div class="ntb-h"><span class="ntb-ico" aria-hidden="true">!</span><div><b>Mandatory message from Admin</b><div class="small">'+esc(dlbl(m.at))+'</div></div><span class="ntb-cnt" id="mmCount">'+(list.length>1?'1 of '+list.length+' waiting':'')+'</span></div><div class="ntb-b"><div class="ntb-card"><div style="white-space:pre-wrap;font-size:20px;font-weight:600">'+esc(m.text)+'</div></div></div><button type="button" class="btn pri big" id="mmOk">✓ OK, I have read it</button></div>';
+  w.innerHTML='<div class="dlg ntblk" role="alertdialog" aria-modal="true"><div class="ntb-h"><span class="ntb-ico" aria-hidden="true">!</span><div><b>'+(m.sys?'Monthly reminder':'Mandatory message from Admin')+'</b><div class="small">'+esc(dlbl(m.at))+'</div></div><span class="ntb-cnt" id="mmCount">'+(list.length>1?'1 of '+list.length+' waiting':'')+'</span></div><div class="ntb-b"><div class="ntb-card"><div style="white-space:pre-wrap;font-size:20px;font-weight:600">'+esc(m.text)+'</div></div></div><button type="button" class="btn pri big" id="mmOk">✓ OK, I have read it</button></div>';
   document.body.appendChild(w);wakeScreen();if(soundOn()&&m.sound!==false)beep();
   $('#mmOk',w).onclick=async()=>{w.style.display='none';const ok=await msgAccept(m);w.style.display='';if(ok)paintMmBlock();};
 }
