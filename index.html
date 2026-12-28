@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.18';
+const APP_V='V2.19';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -2862,13 +2862,17 @@ async function msgSoundToggle(id){
   const m=(S.amsgs||[]).find(x=>x.id===id);if(!m)return;
   try{await msgWrite((S.amsgs||[]).map(x=>x.id===id?Object.assign({},x,{sound:x.sound===false}):x));toast(m.sound===false?'Sound turned on for this message.':'Sound turned off for this message.');msgRefresh();}catch(e){toast(dbErr(e),true);}
 }
-/* Packaging tablets only: a mandatory reminder to change the printer's date, from 7:00 on the 1st of each month until it's confirmed. Re-arms itself next month automatically (its version is the month's first-of-month timestamp). */
+/* Packaging tablets only: a mandatory reminder to change the printer's date, from 7:00 on the 1st of each month until it's confirmed. Re-arms itself next month automatically (its version is the month's first-of-month timestamp). printerDateMsgObj() builds the message regardless of place/time, so admin can show its ack status; printerDateMsg() is the gated version actually shown on the tablet. */
+function printerDateMsgObj(now){
+  now=now||new Date();
+  const ver=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-01T07:00:00.000Z';
+  return {id:'__printerDate',kind:'must',sys:true,to:PKL,sound:true,at:ver,text:'Change the printer date to today\'s date.'};
+}
 function printerDateMsg(){
   if(!(S.dev&&S.dev.place==='pack'))return null;
   const now=new Date();
   if(now.getDate()===1&&now.getHours()<7)return null;
-  const ver=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-01T07:00:00.000Z';
-  return {id:'__printerDate',kind:'must',sys:true,to:PKL,sound:true,at:ver,text:'A new month has started — change the date printed on the packaging line to today\'s date before continuing.'};
+  return printerDateMsgObj(now);
 }
 function paintMmBlock(){
   const p=S.dev&&S.dev.place;
@@ -2880,7 +2884,7 @@ function paintMmBlock(){
   if(w&&w.dataset.key===key){const c=$('#mmCount',w);if(c)c.textContent=list.length>1?'1 of '+list.length+' waiting':'';return;}
   if(w)w.remove();
   w=document.createElement('div');w.id='mmBlock';w.className='ovl';w.dataset.key=key;w.style.zIndex=56;
-  w.innerHTML='<div class="dlg ntblk" role="alertdialog" aria-modal="true"><div class="ntb-h"><span class="ntb-ico" aria-hidden="true">!</span><div><b>'+(m.sys?'Monthly reminder':'Mandatory message from Admin')+'</b><div class="small">'+esc(dlbl(m.at))+'</div></div><span class="ntb-cnt" id="mmCount">'+(list.length>1?'1 of '+list.length+' waiting':'')+'</span></div><div class="ntb-b"><div class="ntb-card"><div style="white-space:pre-wrap;font-size:20px;font-weight:600">'+esc(m.text)+'</div></div></div><button type="button" class="btn pri big" id="mmOk">✓ OK, I have read it</button></div>';
+  w.innerHTML='<div class="dlg ntblk" role="alertdialog" aria-modal="true"><div class="ntb-h"><span class="ntb-ico" aria-hidden="true">!</span><div><b>'+(m.sys?'Date Print Reminder':'Mandatory message from Admin')+'</b><div class="small">'+esc(dlbl(m.at))+'</div></div><span class="ntb-cnt" id="mmCount">'+(list.length>1?'1 of '+list.length+' waiting':'')+'</span></div><div class="ntb-b"><div class="ntb-card"><div style="white-space:pre-wrap;font-size:20px;font-weight:600">'+esc(m.text)+'</div></div></div><button type="button" class="btn pri big" id="mmOk">✓ OK, I have read it</button></div>';
   document.body.appendChild(w);wakeScreen();if(soundOn()&&m.sound!==false)beep();
   $('#mmOk',w).onclick=async()=>{w.style.display='none';const ok=await msgAccept(m);w.style.display='';if(ok)paintMmBlock();};
 }
@@ -4013,7 +4017,9 @@ function paintNtTab(){
   const el=$('#ntBody');if(!el)return;
   const nl=S.notices.slice().sort((a,b)=>(a.ts<b.ts?1:-1));
   const am=S.amsgs||[];
-  const adm='<section class="card"><div class="row" style="justify-content:space-between"><h2>Admin messages pinned on cards</h2><button type="button" class="btn pri sm" id="msgNew">Send message</button></div>'+(am.length?am.map(m=>'<div class="ntsent" style="margin:8px 0 0"><div style="white-space:pre-wrap"><b>'+esc(m.text)+'</b> <span class="chip '+(m.kind==='must'?'bad':'ok')+'">'+(m.kind==='must'?'Mandatory':'Information')+'</span></div><div class="muted small">'+esc(dlbl(m.at))+' · '+esc(msgWhen(m))+' · <b>'+esc(msgState(m))+'</b> · to '+esc((m.toNames||m.to||[]).join(', '))+'</div><div class="small" style="margin-top:4px">'+msgAckList(m)+'</div><button type="button" class="btn sm" data-msnd="'+esc(m.id)+'" style="margin-top:6px">'+(m.sound===false?'🔕 Sound off':'🔔 Sound on')+'</button> <button type="button" class="btn sm" data-mdel="'+esc(m.id)+'" style="margin-top:6px">Remove</button> <button type="button" class="btn sm" data-medit="'+esc(m.id)+'" style="margin-top:6px">Edit</button></div>').join(''):'<div class="empty">No messages pinned.</div>')+'</section>';
+  const pdm=printerDateMsgObj();
+  const pdCard='<section class="card"><h2>Date Print Reminder</h2><p class="muted small" style="margin:2px 0 8px">Automatic, mandatory reminder on packaging tablets from 7:00 on the 1st of each month — not one of the messages below, it is not sent by anyone, and nothing here needs to be set up.</p><div class="small">'+msgAckList(pdm)+'</div></section>';
+  const adm=pdCard+'<section class="card"><div class="row" style="justify-content:space-between"><h2>Admin messages pinned on cards</h2><button type="button" class="btn pri sm" id="msgNew">Send message</button></div>'+(am.length?am.map(m=>'<div class="ntsent" style="margin:8px 0 0"><div style="white-space:pre-wrap"><b>'+esc(m.text)+'</b> <span class="chip '+(m.kind==='must'?'bad':'ok')+'">'+(m.kind==='must'?'Mandatory':'Information')+'</span></div><div class="muted small">'+esc(dlbl(m.at))+' · '+esc(msgWhen(m))+' · <b>'+esc(msgState(m))+'</b> · to '+esc((m.toNames||m.to||[]).join(', '))+'</div><div class="small" style="margin-top:4px">'+msgAckList(m)+'</div><button type="button" class="btn sm" data-msnd="'+esc(m.id)+'" style="margin-top:6px">'+(m.sound===false?'🔕 Sound off':'🔔 Sound on')+'</button> <button type="button" class="btn sm" data-mdel="'+esc(m.id)+'" style="margin-top:6px">Remove</button> <button type="button" class="btn sm" data-medit="'+esc(m.id)+'" style="margin-top:6px">Edit</button></div>').join(''):'<div class="empty">No messages pinned.</div>')+'</section>';
   setTimeout(()=>{$$('[data-rst]').forEach(b=>b.onclick=()=>restoreNotice(b.dataset.rst));$$('[data-adn]').forEach(b=>b.onclick=()=>adminDeleteNotice(b.dataset.adn));const nb=$('#msgNew');if(nb)nb.onclick=()=>msgDlg();$$('[data-msnd]').forEach(b=>b.onclick=()=>msgSoundToggle(b.dataset.msnd));$$('[data-medit]').forEach(b=>b.onclick=()=>msgDlg((S.amsgs||[]).find(m=>m.id===b.dataset.medit)));$$('[data-mdel]').forEach(b=>b.onclick=async()=>{try{await msgWrite((S.amsgs||[]).filter(m=>m.id!==b.dataset.mdel));toast('Message removed.');msgRefresh();}catch(e){toast(dbErr(e),true);}});},0);
   el.innerHTML=adm+'<section class="card"><h2>Press to packaging messages <span class="muted small" style="font-weight:400">last 24 hours</span></h2>'+(nl.length?nl.map(n=>{const open=ntOpen(n),pk=area(PRESS_TO_PACK[n.from]),fa=area(n.from);
     return '<div class="ntsent'+(open?'':' done')+'" style="margin:8px 0 0">'+esc(dlbl(n.ts))+' · '+esc(fa?fa.name:n.from)+' → '+esc(pk?pk.name:'Packaging')+' · '+esc(ntDetail(n))+(n.edited?' · edited':'')+ntSeenArr(n)+' <button type="button" class="btn sm ntdel" data-adn="'+esc(n.id)+'" aria-label="Delete" title="Delete this message">🗑</button></div>';}).join(''):'<div class="empty">No messages in the last 24 hours.</div>')+(S.ntDel&&S.ntDel.length?'<h3 style="margin-top:12px">Deleted</h3>'+S.ntDel.slice().sort((a,b)=>(a.ts<b.ts?1:-1)).map(n=>{const fa=area(n.from);return '<div class="ntsent done" style="margin:8px 0 0">'+esc(dlbl(n.ts))+' · '+esc(fa?fa.name:n.from)+' · '+esc(ntDetail(n))+' · deleted by '+nmH(n.deletedBy||'?')+' '+esc(ntWhen(n.deletedAt))+' <button type="button" class="btn sm" data-rst="'+esc(n.id)+'">↩ Restore</button></div>';}).join(''):'')+'</section>';
