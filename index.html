@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.20';
+const APP_V='V2.21';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1861,7 +1861,9 @@ function paintPkList(id){
     const finOffTxt=finOff?(finOff<0?' -1d':' +1d'):'';
     const finEditIcon=e.finEdit?' <span class="tedi" title="Time edited by '+esc(e.finEdit.by)+' at '+esc(pkAtTxt(e.finEdit.at))+' (was '+esc(e.finEdit.from)+')">⏱</span>':'';
     const pkTimeBtn=(!ro&&(leaderActive()||(S.dev&&S.dev.place==='all')))?' <button type="button" class="pktime" data-k="'+esc(x.k)+'" aria-label="Change time" title="Change time (shift leader)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>':'';
-    return '<tr class="'+cls+(gapShort(finGaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'"'+(e.gr&&e.shift?' data-sh="'+esc(e.shift)+'"':'')+'><td class="mono">'+hm(finMin)+finOffTxt+finEditIcon+pkTimeBtn+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canDel?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+'</td><td class="n muted small mono">'+hm(x.min)+'</td></tr>';}).join('');
+    /* Group this row under the shift whose window contains the pallet-FINISHED time, not the saved time - matches what the operator sees in the Finished column. A grace-carried entry keeps whatever shift it was explicitly saved under. */
+    const shNm=e.gr&&e.shift?e.shift:shiftOf(Math.floor(((finMin%1440)+1440)%1440/60));
+    return '<tr class="'+cls+(gapShort(finGaps[x.k])?' shortgap':'')+'" data-k="'+esc(x.k)+'" data-sh="'+esc(shNm)+'"><td class="mono">'+hm(finMin)+finOffTxt+finEditIcon+pkTimeBtn+'</td><td class="mono">'+(c==null?'–':fmtN(c))+'</td><td>'+esc(pkBrand(v.ptype))+nt+'</td><td>'+by+(canDel?' <button type="button" class="delgap delstop" data-k="'+esc(x.k)+'" aria-label="Delete reading" title="'+esc(gp)+'">🗑</button>':'')+'</td><td class="n pkdf">'+gp+'</td><td class="n muted small mono">'+hm(x.min)+'</td></tr>';}).join('');
   const pvRow=pv?'<tr class="pkprev" title="Last reading of the day before. Not counted."><td class="mono">'+hm(pv.min)+'</td><td class="mono">'+fmtN(num((pv.e.v||{}).pallets))+'</td><td>'+esc(pkBrand((pv.e.v||{}).ptype))+'</td><td><span class="chip">yesterday</span></td><td class="n"></td><td class="n muted small mono"></td></tr>':'';
   el.innerHTML='<table class="elt pkt" style="white-space:nowrap"><thead><tr><th>Finished</th><th>Cartons</th><th>Type</th><th>By</th><th class="n">Diff</th><th class="n">Saved</th></tr></thead><tbody>'+(es.length?rows:'<tr><td colspan="6" class="muted">No entries yet for '+esc(S.pk.date)+'.</td></tr>')+'</tbody></table>'+(ro?'<p class="muted small">Yesterday, read only.</p>':'<p class="muted small">Tap a line to change it.</p>');
   el.querySelectorAll('.delstop').forEach(b=>b.onclick=ev=>{ev.stopPropagation();(b.classList.contains('delgap')?pkDelGap:pkDelStop)(id,b.dataset.k);});
