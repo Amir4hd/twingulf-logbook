@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.22';
+const APP_V='V2.23';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1916,14 +1916,33 @@ function pkTimeDlg(id,key,who){
       const p=targetDate.split('-').map(Number),cand=new Date(p[0],p[1]-1,p[2],Math.floor(t/60),t%60,0,0);
       if(cand.getTime()>Date.now()+60000){toast('That time has not happened yet.',true);return;}
     }
+    /* This dialog always edits a record that lives in baseDate's (today's) own log. The production
+       day starts at dayStart(), so a corrected time before that hour, on the SAME calendar day as
+       baseDate, is really yesterday's (not a one-row stray on today's page) - move the record into
+       that day's own log so it's totalled and listed there, same as "-1 day" picked explicitly. A
+       time on the NEXT calendar day (dayOff=+1) stays here: that's today's own overnight shift. */
+    const moveDate=(dayOff===-1||(dayOff===0&&t<dayStart()*60))?addDays(baseDate,-1):null;
     $('#pkTmYes').disabled=true;
     const iso=new Date().toISOString();
-    const obj=Object.assign({},e,{fin:t,finDayOff:dayOff||0,finEdit:{by:who.name||'Admin',at:iso,from:hm(curFin)+' · '+oldDate,to:hm(t)+' · '+targetDate}});
     try{
-      await writeEntry(id,baseDate,key,obj,null);
-      if(S.pk.docs[id]&&S.pk.docs[id].hours)S.pk.docs[id].hours[key]=obj;
+      if(!moveDate){
+        const obj=Object.assign({},e,{fin:t,finDayOff:dayOff||0,finEdit:{by:who.name||'Admin',at:iso,from:hm(curFin)+' · '+oldDate,to:hm(t)+' · '+targetDate}});
+        await writeEntry(id,baseDate,key,obj,null);
+        if(S.pk.docs[id]&&S.pk.docs[id].hours)S.pk.docs[id].hours[key]=obj;
+      }else{
+        let newKey=key;
+        try{const snap=await S.db.doc('logs/'+id+'_'+moveDate).get();const hrs=(snap.exists&&snap.data()&&snap.data().hours)||{};
+          while(Object.prototype.hasOwnProperty.call(hrs,newKey)){const sec=(newKey.charAt(0)==='s'?Number(newKey.slice(1)):pkKeyMin(newKey)*60)+1;newKey='s'+sec;}
+        }catch(e4){}
+        const obj=Object.assign({},e,{fin:t,finDayOff:0,finEdit:{by:who.name||'Admin',at:iso,from:hm(curFin)+' · '+oldDate,to:hm(t)+' · '+moveDate}});
+        delete obj.gr;
+        await writeEntry(id,moveDate,newKey,obj,null);
+        await writeEntry(id,baseDate,key,null,null);
+        if(S.pk.docs[id]&&S.pk.docs[id].hours)delete S.pk.docs[id].hours[key];
+        if(S.pk.prev&&S.pk.prev[id]&&moveDate===addDays(S.pk.date,-1)){S.pk.prev[id].hours=S.pk.prev[id].hours||{};S.pk.prev[id].hours[newKey]=obj;}
+      }
       if(S.pk.edit[id]===key)S.pk.edit[id]=null;S.unlock=null;done();
-      toast(RAW_T[id]+' finished time changed '+hm(curFin)+' → '+hm(t)+' by '+(who.name||'Admin'));paintPkForm(id);paintPkList(id);
+      toast(RAW_T[id]+' finished time changed '+hm(curFin)+' → '+hm(t)+' by '+(who.name||'Admin')+(moveDate?' · moved to '+moveDate:''));paintPkForm(id);paintPkList(id);
     }catch(er){toast(dbErr(er),true);$('#pkTmYes').disabled=false;}
   };
 }
