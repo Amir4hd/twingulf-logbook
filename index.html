@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.19';
+const APP_V='V2.20';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -5158,20 +5158,20 @@ function paintLowBadge(){const n=lowN(),b=$('#lowBadge');paintMtBadge();if(!b)re
 function stockDlg(o){
   return new Promise(resolve=>{
     const old=$('#dlg');if(old)old.remove();
-    const adm=adminEff(),noOps=S.ops.filter(x=>x.active!==false).length===0;
+    const adm=adminEff(),noOps=S.ops.filter(x=>x.active!==false).length===0,skipWho=!!o.skipWho;
     const w=document.createElement('div');w.id='dlg';w.className='ovl';
     const fld=f=>{const id='sd_'+f.id,v=f.value==null?'':f.value;
       if(f.type==='select')return '<label class="l">'+esc(f.label)+'<select id="'+id+'">'+f.options.map(x=>'<option value="'+esc(x[0])+'"'+(String(x[0])===String(v)?' selected':'')+'>'+esc(x[1])+'</option>').join('')+'</select></label>';
       return '<label class="l">'+esc(f.label)+'<input type="'+(f.type||'text')+'"'+(f.type==='number'?' step="any" inputmode="decimal" min="0"':'')+' id="'+id+'" autocomplete="off" value="'+esc(v)+'"'+(f.ph?' placeholder="'+esc(f.ph)+'"':'')+'></label>';};
     const wide=(o.fields||[]).length>5;
     w.innerHTML='<div class="dlg'+(wide?' wide':'')+'" role="dialog" aria-modal="true"><h2>'+esc(o.title)+'</h2>'+(o.msg?'<p>'+esc(o.msg)+'</p>':'')+'<div class="'+(wide?'g2':'')+'" style="display:grid;gap:10px">'+(o.fields||[]).map((f,i)=>wide&&i===0?fld(f).replace('<label class="l">','<label class="l full">'):fld(f)).join('')+
-      (adm?'':(noOps?'<label class="l full">Your name<input type="text" id="sd_name" autocomplete="off"></label>':'<label class="l full">Operator password<input type="password" id="sd_pw" autocomplete="off" inputmode="numeric"></label><div id="sd_who" class="who full" aria-live="polite"></div>'))+
+      (adm||skipWho?'':(noOps?'<label class="l full">Your name<input type="text" id="sd_name" autocomplete="off"></label>':'<label class="l full">Operator password<input type="password" id="sd_pw" autocomplete="off" inputmode="numeric"></label><div id="sd_who" class="who full" aria-live="polite"></div>'))+
       '<div id="sd_err" class="status bad full" hidden></div></div><div class="row" style="margin-top:6px"><button type="button" class="btn big" id="sd_no">Cancel</button><button type="button" class="btn pri big" id="sd_yes" disabled>'+esc(o.ok||'Save')+'</button></div></div>';
     document.body.appendChild(w);
     let op=null,seq=0;
     const done=v=>{w.remove();document.removeEventListener('keydown',onKey);resolve(v);};
     const vals=()=>{const v={};(o.fields||[]).forEach(f=>{v[f.id]=$('#sd_'+f.id).value;});return v;};
-    const who=()=>adm?'Admin':(noOps?($('#sd_name').value.trim()||null):(op&&op.name));
+    const who=()=>skipWho?(o.whoName||'Maintenance tablet'):(adm?'Admin':(noOps?($('#sd_name').value.trim()||null):(op&&op.name)));
     const ready=()=>{const v=vals();$('#sd_yes').disabled=!(who()&&(o.fields||[]).every(f=>!f.req||String(v[f.id]).trim()!==''));};
     const onKey=e=>{if(e.key==='Escape')done(null);};
     document.addEventListener('keydown',onKey);
@@ -5277,6 +5277,7 @@ async function partAct(act,id){
       if(!maintQuickCount()){toast('Only the admin, or the maintenance tablet when allowed in Setup, can set the counted quantity.',true);return;}
       const r=await stockDlg({title:'Count: '+p.name,msg:'In stock now: '+fmtQ(p.qty)+' '+(p.unit||''),ok:'Save count',
         fields:[{id:'qty',label:'Counted quantity'+(p.unit?' ('+p.unit+')':''),type:'number',req:true,value:p.qty}],
+        skipWho:!adminEff(),whoName:'Maintenance tablet',
         validate:v=>!(Number(v.qty)>=0)?'Type a quantity, zero or more.':null});
       if(!r)return;const n=Number(r.vals.qty),prev=Number(p.qty)||0;
       if(n===prev){toast('No change.');return;}
