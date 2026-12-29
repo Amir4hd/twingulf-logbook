@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.25';
+const APP_V='V2.26';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -683,6 +683,9 @@ const ssGet=k=>{try{return sessionStorage.getItem(k)}catch(e){return _ss[k]||nul
 const ssSet=(k,v)=>{try{sessionStorage.setItem(k,v)}catch(e){_ss[k]=v}};
 const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const REASONS=['Planned stop','Breakdown','Cleaning / changeover','Material shortage','Power cut','Quality hold','Other'];
+/* Shared 7-day (today + 6 back) view-only day strip, same look/behaviour as the Press tablet's
+   Entries-on-this-date day strip: a row of day-of-week chips, "Today" for the current one. */
+function dayStripHTML(idAttr,curDate,anchor){return '<div class="seg" id="'+idAttr+'" style="flex-wrap:wrap">'+[6,5,4,3,2,1,0].map(n=>{const ds=addDays(anchor,-n),sel=curDate===ds;return '<button type="button" class="btn sm'+(sel?' pri':'')+'" data-off="'+n+'">'+(n===0?'Today':DOW[dowOf(ds)])+'</button>';}).join('')+'</div>';}
 
 /* ---------- standard setup (used until the admin saves their own in Setup) ---------- */
 const PACK_WIN=[[390,450],[870,930],[1350,1410]];
@@ -1356,9 +1359,12 @@ setInterval(()=>{
   if(!S.pre&&S.dev&&S.acct&&NEED_APPROVAL(S.dev.place)&&!approvalOk()&&!S.dirty){S.dev=null;S.gate='approve';unsub('notices');S.view='home';renderTop();renderHome();return;}
   const t=new Date(),c=$('#clock');if(c)c.innerHTML='<span>'+pad(t.getHours())+':'+pad(t.getMinutes())+'</span>';
   const d=pdate(t);
-  if(d!==S.today){const od=S.today;S.today=d;if(S.ovDate===od)S.ovDate=d;if(S.view==='area'&&S.date===od&&!adminEff()){S.date=d;S.day=null;S.editKey=null;subDay();}}
+  if(d!==S.today){const od=S.today;S.today=d;if(S.ovDate===od)S.ovDate=d;if(S.view==='area'&&S.date===od&&!adminEff()){S.date=d;S.day=null;S.editKey=null;subDay();}
+    if(S.view==='lab'&&S.lab&&S.date===od&&!adminEff()){S.date=d;S.lab.edit={};S.lab.dirty={};subLab();}
+    if($('#labDayTog')){$('#labDayTog').outerHTML=dayStripHTML('labDayTog',S.date,S.today);bindLabDayTog();}
+  }
   try{if(S.view==='packm'&&S.pk&&$('#pkWhen')){const ro=pkRo();if(S.pkRoV!==undefined&&S.pkRoV!==ro&&!S.pk.dirty.pack_mac&&!S.pk.dirty.pack_spa&&!$('#dlg')){PKL.forEach(id=>{paintPkForm(id);paintPkList(id);});}S.pkRoV=ro;}}catch(e){}
-  try{const pd=pkToday();if(S.pkTd!==pd){const od=S.pkTd;S.pkTd=pd;if(od&&S.pk&&S.pk.date===od&&!adminEff()&&$('#pkWhen')&&$('#pkTog')){S.pk.date=pd;paintPkTop();pkReset();subPk();}}}catch(e){}
+  try{const pd=pkToday();if(S.pkTd!==pd){const od=S.pkTd;S.pkTd=pd;if(od&&S.pk&&S.pk.date===od&&!adminEff()&&$('#pkWhen')&&$('#pkDayTog')){S.pk.date=pd;paintPkTop();pkReset();subPk();}if($('#pkDayTog')){$('#pkDayTog').outerHTML=dayStripHTML('pkDayTog',S.pk.date,pd);bindPkDayTog();}}}catch(e){}
   if(S.view==='area'){
     const a=area(S.areaId);
     if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;
@@ -1370,12 +1376,12 @@ setInterval(()=>{
   if(S.view==='rm'&&S.rm&&S.rm.rows&&!$('#rmDlg'))paintRmList();
   if(S.view==='ck'&&S.ck&&S.ck.rows&&!$('#ckDlg')&&!$('#ckCmp'))paintCkList();
   if(S.view==='raw'&&S.raw){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;paintRawStatus();if(rawReady()&&!$('#dlg'))paintRawLock();}
-  try{const rt=rawToday();if(S.rawTd!==rt){const od=S.rawTd;S.rawTd=rt;if(od&&S.view==='raw'&&S.raw&&S.raw.date===od&&!adminEff()&&!RAWL.some(a=>S.raw.dirty[a])){S.raw.date=rt;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.x={};const inf=rawInfo(rt);if(inf){const k=rawSlots().findIndex(q=>q.s===inf.sl.s);if(k>=0)S.raw.sel=k;}subRaw();rawRefresh();}}}catch(e){}
+  try{const rt=rawToday();if(S.rawTd!==rt){const od=S.rawTd;S.rawTd=rt;if(od&&S.view==='raw'&&S.raw&&S.raw.date===od&&!adminEff()&&!RAWL.some(a=>S.raw.dirty[a])){S.raw.date=rt;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.x={};const inf=rawInfo(rt);if(inf){const k=rawSlots().findIndex(q=>q.s===inf.sl.s);if(k>=0)S.raw.sel=k;}subRaw();rawRefresh();}if(S.view==='raw'&&$('#rawDayTog')){$('#rawDayTog').outerHTML=dayStripHTML('rawDayTog',S.raw.date,rt);bindRawDayTog();}}}catch(e){}
   if(S.view==='home')paintRawCard();
   if(S.view==='packm'){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;paintRawBan();if(!$('#dlg')&&!$('#pkTmDlg'))paintPkLock();}
   if(S.view==='area')paintDieBox();
   if(S.view==='packm'&&S.pk&&!$('#dlg')&&!$('#pkStop'))PKL.forEach(id=>{if(!S.pk.dirty[id]){paintPkList(id);const m=$('#pkf_'+id+' [data-pm]'),e=S.pk.docs[id]?pkEntry(id):null;if(m&&e){const l=editLeft(e);m.className='status '+(l>0?'ok':'bad');m.textContent=l>0?'Saved by '+e.by+'. You can change it for '+left5(l)+' more.':'Saved by '+e.by+'. Locked: only a shift leader can change it now.';}}});
-  if(S.view==='lab'&&S.lab){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;if(S.date!==S.today&&!adminEff()){S.date=S.today;S.lab.edit={};S.lab.dirty={};subLab();}LABS.forEach(id=>{if(!S.lab.dirty[id])paintLabList(id);});}
+  if(S.view==='lab'&&S.lab){if(S.unlock&&S.unlock.exp<=Date.now())S.unlock=null;LABS.forEach(id=>{if(!S.lab.dirty[id])paintLabList(id);});}
   if(S.view==='admin'&&(S.tab==='overview'||S.tab==='devices'))paintTab();
   if(S.view==='admin')paintDevBadge();
 },10000);
@@ -1617,15 +1623,16 @@ const packOK=()=>PKL.every(id=>canSee(area(id)));
 const pkCls=aid=>aid==='pack_mac'?'mac':'spa';
 const pkBrand=t=>String(t==null?'–':t).replace(/^(MACARONI|SPAGHETTI)\s*-\s*/,'');
 const pkTop=()=>!!(S.dev&&S.dev.place==='pack'&&!adminEff());
+function bindPkDayTog(){$$('#pkDayTog button').forEach(b=>b.onclick=()=>{const v=addDays(pkToday(),-Number(b.dataset.off));if(S.pk.date===v)return;S.pk.date=v;$$('#pkDayTog button').forEach(x=>x.classList.toggle('pri',x===b));pkReset();subPk();});}
 function renderPk(){
   S.pkTd=pkToday();S.pk={date:pkToday(),prev:{},docs:{pack_mac:null,pack_spa:null},edit:{pack_mac:null,pack_spa:null},dirty:{pack_mac:false,pack_spa:false}};
-  $('#main').innerHTML='<div class="card hcard pkhead"><div class="pkho" id="pko_pack_mac"></div><div class="pkhc">'+(pkTop()?'':'<div class="daychip" id="pkWhen"></div>')+'<div class="pkhsw">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'"'+(adminEff()?'':' min="'+addDays(pkToday(),-3)+'"')+'></label>':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'" min="'+addDays(pkToday(),-7)+'"></label>':'<div class="seg" id="pkTog"><button type="button" class="btn sm pri" data-d="today">Today</button><button type="button" class="btn sm" data-d="yday">Yesterday</button></div>'))+'</div></div><div class="pkho r" id="pko_pack_spa"></div></div>'+
+  $('#main').innerHTML='<div class="card hcard pkhead"><div class="pkho" id="pko_pack_mac"></div><div class="pkhc">'+(pkTop()?'':'<div class="daychip" id="pkWhen"></div>')+'<div class="pkhsw">'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'"></label>':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="pkDt" value="'+S.pk.date+'" max="'+pkToday()+'" min="'+addDays(pkToday(),-7)+'"></label>':dayStripHTML('pkDayTog',S.pk.date,pkToday())))+'</div></div><div class="pkho r" id="pko_pack_spa"></div></div>'+
    '<div class="pklockrow"><button type="button" class="rawban none" id="rawBan"></button><div id="pkLock"></div></div><div id="pinMsg"></div><div class="pkgrid">'+PKL.map(id=>'<section class="pkcol" id="pkc_'+id+'"><h3 class="rawh '+pkCls(id)+'" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>'+RAW_T[id]+'</span><span class="pkhr"><button type="button" class="pkstopi" data-pst aria-label="Stopped" title="Line stopped"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button><span class="pkcl" id="pkcl_'+id+'"></span></span></h3><div id="pkn_'+id+'"></div><div class="card" id="pkf_'+id+'"></div><div class="card"><h3>Entries on this date</h3><div id="pkr_'+id+'" class="tscroll"></div></div><div id="pkm_'+id+'"></div></section>').join('')+'</div>'+
-   '<section class="card slim" id="issueBox"><button type="button" class="btn big" id="isOpen" style="width:100%">Report a problem to maintenance</button></section>';
+   '<section class="card slim" id="issueBox"><div class="row" style="gap:8px;flex-wrap:wrap">'+PKL.map(id=>'<button type="button" class="btn big" data-pkiss="'+id+'" style="flex:1;min-width:160px">Report a problem · '+esc(RAW_T[id])+'</button>').join('')+'</div></section>';
   paintPkTop();
   const dt=$('#pkDt');if(dt)dt.onchange=e=>{const v=e.target.value;if(!v)return;S.pk.date=v;pkReset();subPk();};
-  $$('#pkTog button').forEach(b=>b.onclick=()=>{const v=b.dataset.d==='yday'?addDays(pkToday(),-1):pkToday();if(S.pk.date===v)return;S.pk.date=v;$$('#pkTog button').forEach(x=>x.classList.toggle('pri',x===b));pkReset();subPk();});
-  $('#isOpen').onclick=()=>openIssModal(null);
+  bindPkDayTog();
+  $$('[data-pkiss]').forEach(b=>b.onclick=()=>openIssModal(null,b.dataset.pkiss));
   $('#rawBan').onclick=()=>{if($('#rawBan').dataset.open==='1')go('raw');};
   PKL.forEach(id=>paintPkForm(id));subPk();paintPinMsg();paintPkNotices();paintRawBan();paintPkLock();
 }
@@ -2094,12 +2101,13 @@ function renderRaw(){
   const sls=rawSlots();
   S.rawTd=rawToday();S.raw={date:rawToday(),sel:0,docs:{pack_mac:null,pack_spa:null},regr:null,dirty:{},x:{}};
   const inf=rawInfo(S.raw.date);if(inf){const i=sls.findIndex(s=>s.s===inf.sl.s);if(i>=0)S.raw.sel=i;}
-  $('#main').innerHTML='<div class="card hcard"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="eyebrow">'+(({3:'Three',4:'Four',5:'Five',2:'Two',1:'One'})[rawSlots().length]||rawSlots().length)+' record'+(rawSlots().length===1?'':'s')+' a day</div><h2>Raw materials</h2><div class="muted small">Film wastage, carton and raw material for Macaroni and Spaghetti, with Regrinding shared by both · <span id="rawWhen"></span></div></div>'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="rawDt" value="'+S.raw.date+'" max="'+rawToday()+'"'+(adminEff()?'':' min="'+addDays(S.today,-3)+'"')+'></label>':'<div class="seg" id="rawTog"><button type="button" class="btn sm" data-d="y">Yesterday</button><button type="button" class="btn sm" data-d="t">Today</button></div>')+'</div><div id="rawStat" class="status" style="margin-top:10px"></div></div>'+
+  $('#main').innerHTML='<div class="card hcard"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="eyebrow">'+(({3:'Three',4:'Four',5:'Five',2:'Two',1:'One'})[rawSlots().length]||rawSlots().length)+' record'+(rawSlots().length===1?'':'s')+' a day</div><h2>Raw materials</h2><div class="muted small">Film wastage, carton and raw material for Macaroni and Spaghetti, with Regrinding shared by both · <span id="rawWhen"></span></div></div>'+(adminEff()?'<label class="l" style="width:170px">Date<input type="date" id="rawDt" value="'+S.raw.date+'" max="'+rawToday()+'"></label>':(S.dev&&S.dev.place==='all'?'<label class="l" style="width:170px">Date<input type="date" id="rawDt" value="'+S.raw.date+'" max="'+rawToday()+'" min="'+addDays(rawToday(),-7)+'"></label>':dayStripHTML('rawDayTog',S.raw.date,rawToday())))+'</div><div id="rawStat" class="status" style="margin-top:10px"></div></div>'+
    '<div id="rawChips" class="rawchips"></div><form class="card" id="rawForm" autocomplete="off" novalidate></form><div id="rawHist"></div>';
-  $$('#rawTog button').forEach(b=>b.onclick=()=>{const v=b.dataset.d==='y'?addDays(rawToday(),-1):rawToday();if(S.raw.date===v)return;if(RAWL.some(a=>S.raw.dirty[a])&&!confirm('Discard what you typed?'))return;S.raw.date=v;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.dirty={};S.raw.x={};const inf=rawInfo(v);if(inf){const k=rawSlots().findIndex(q=>q.s===inf.sl.s);if(k>=0)S.raw.sel=k;}subRaw();rawRefresh();});
+  bindRawDayTog();
   const dt=$('#rawDt');if(dt)dt.onchange=e=>{const v=e.target.value;if(!v)return;S.raw.date=v;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.dirty={};S.raw.x={};subRaw();rawRefresh();};
   subRaw();rawRefresh();
 }
+function bindRawDayTog(){$$('#rawDayTog button').forEach(b=>b.onclick=()=>{const v=addDays(rawToday(),-Number(b.dataset.off));if(S.raw.date===v)return;if(RAWL.some(a=>S.raw.dirty[a])&&!confirm('Discard what you typed?'))return;S.raw.date=v;S.raw.docs={pack_mac:null,pack_spa:null};S.raw.regr=null;S.raw.dirty={};S.raw.x={};const inf=rawInfo(v);if(inf){const k=rawSlots().findIndex(q=>q.s===inf.sl.s);if(k>=0)S.raw.sel=k;}subRaw();rawRefresh();});}
 function subRaw(){
   const d=S.raw.date;$('#rawWhen').textContent='production day '+d;
   if(!S.db){RAWL.forEach(id=>{S.raw.docs[id]={hours:{}};});S.raw.regr={slots:{}};return;}
@@ -2116,7 +2124,7 @@ function rawRefresh(){
 }
 function paintRawStatus(){
   const el=$('#rawStat');if(!el||!S.raw)return;
-  $$('#rawTog button').forEach(b=>b.classList.toggle('pri',(b.dataset.d==='t')===(S.raw.date===rawToday())));
+  $$('#rawDayTog button').forEach(b=>b.classList.toggle('pri',S.raw.date===addDays(rawToday(),-Number(b.dataset.off))));
   const inf=rawInfo(S.raw.date);
   if(S.raw.date!==rawToday()){el.className='status';el.innerHTML='Viewing '+esc(S.raw.date)+' · an earlier production day. A record that was missed can be filled here by a shift leader (unlock).';}
   else if(inf){el.className='status '+inf.cls+(inf.cls==='warn'||inf.open?' cdbar':'');el.innerHTML='<b>'+esc(inf.txt)+'</b>'+(inf.open?' · window '+winText([[inf.sl.s,inf.sl.e]]):'');}
@@ -2317,15 +2325,12 @@ async function saveRaw(aid){
 /* ---------- merged laboratory (Macaroni left, Spaghetti right) ---------- */
 const LABS=['lab_mac','lab_spa'],LAB_T={lab_mac:'Macaroni',lab_spa:'Spaghetti'};
 const labOK=()=>LABS.every(id=>canSee(area(id)));
+function bindLabDayTog(){$$('#labDayTog button').forEach(b=>b.onclick=()=>{const v=addDays(S.today,-Number(b.dataset.off));if(S.date===v)return;S.date=v;S.lab.edit={};S.lab.dirty={};$$('#labDayTog button').forEach(x=>x.classList.toggle('pri',x===b));LABS.forEach(id=>paintLabForm(id));subLab();});}
 function renderLab(){
   S.lab={docs:{},edit:{},dirty:{}};
-  $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between"><div><h2>Lab Moisture · timed entries</h2><div class="muted small">The time is recorded automatically when you save · <span id="labWhen"></span></div></div>'+(adminEff()?'<label class="l" style="width:190px">Date<input type="date" id="labDt" value="'+S.date+'" max="'+S.today+'"></label>':'<div class="labnav" id="labTog"><button type="button" class="btn sm" data-b="1" aria-label="Previous day">‹</button><b class="labdl" id="labDl"></b><button type="button" class="btn sm" data-b="-1" aria-label="Next day">›</button></div>')+'</div></div>'+
+  $('#main').innerHTML='<div class="card"><div class="row" style="justify-content:space-between"><div><h2>Lab Moisture · timed entries</h2><div class="muted small">The time is recorded automatically when you save · <span id="labWhen"></span></div></div>'+(adminEff()?'<label class="l" style="width:190px">Date<input type="date" id="labDt" value="'+S.date+'" max="'+S.today+'"></label>':dayStripHTML('labDayTog',S.date,S.today))+'</div></div>'+
    '<div id="pinMsg"></div><div class="labgrid">'+LABS.map(id=>'<section class="labcol" id="lc_'+id+'"><h3 class="labh">'+LAB_T[id]+'</h3><div class="card" id="lf_'+id+'"></div><div class="card"><div class="labeh"><h3>Entries on this date</h3><span class="chip labavg" id="la_'+id+'" hidden></span></div><div id="lr_'+id+'" class="tscroll"></div></div></section>').join('')+'</div>';
-  const labBackMax=()=>lhOn()?30:(S.dev&&S.dev.place==='all'?7:2);
-  const labBack=()=>Math.max(0,Math.round((parseYmd(S.today)-parseYmd(S.date))/864e5));
-  const labNavPaint=()=>{const n=labBack(),l=$('#labDl');if(l)l.textContent=n===0?'Today':n===1?'Yesterday':n+' days ago';$$('#labTog button').forEach(x=>{const nb=labBack()+Number(x.dataset.b);x.disabled=nb<0||nb>labBackMax();});};
-  $$('#labTog button').forEach(b=>b.onclick=()=>{const nb=labBack()+Number(b.dataset.b);if(nb<0||nb>labBackMax())return;S.date=addDays(S.today,-nb);S.lab.edit={};S.lab.dirty={};labNavPaint();LABS.forEach(id=>paintLabForm(id));subLab();});
-  labNavPaint();
+  bindLabDayTog();
   const dt=$('#labDt');if(dt)dt.onchange=e=>{const v=e.target.value;if(!v)return;S.date=v;S.lab.edit={};S.lab.dirty={};subLab();};
   LABS.forEach(id=>paintLabForm(id));subLab();paintPinMsg();
 }
@@ -3791,20 +3796,22 @@ function refreshRecent(){
   $$('tr.clk',el).forEach(r=>r.onclick=()=>{if(hasCard(a)&&a.timed){S.viewKey=r.dataset.k;renderHourView();paintEntryBar();window.scrollTo({top:0,behavior:'smooth'});return;}if(a.timed)S.editKey=r.dataset.k;else S.hour=Number(r.dataset.h);S.dirty=false;refreshStrip();renderForm();window.scrollTo({top:0,behavior:'smooth'});});
 }
 const issLeft=i=>i.status==='open'?Math.max(0,new Date(i.ts).getTime()+ntEditMin()*60000-Date.now()):0;
-function openIssModal(id){
+function openIssModal(id,forceId){
   const old=$('#issDlg');if(old)old.remove();
-  const a=area(S.areaId),it=id?(S.areaIss||[]).find(x=>x.id===id):null;
+  const it=id?(S.areaIss||[]).find(x=>x.id===id):null;
+  const aid=it?it.area:(forceId||S.areaId),a=area(aid);
   if(id&&(!it||issLeft(it)<=0)){toast('The edit time has passed.',true);paintAreaIssues();return;}
-  S.issEdit=it?it.id:null;
+  if(!a){toast('Choose a line first.',true);return;}
+  S.issEdit=it?it.id:null;S.issArea=aid;
   const eqs=a.equipment.concat(['Other']),w=document.createElement('div');w.id='issDlg';w.className='ovl';
-  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:560px"><h2>'+(it?'Edit the request to maintenance':'Send a request to maintenance')+'</h2>'+
+  w.innerHTML='<div class="dlg" role="dialog" aria-modal="true" style="max-width:560px"><h2>'+(it?'Edit the request to maintenance':'Send a request to maintenance')+(S.view==='packm'?' · '+esc(a.name):'')+'</h2>'+
    '<label class="l">Equipment<select id="isEq">'+eqs.map(e=>'<option'+(it&&it.equipment===e?' selected':'')+'>'+esc(e)+'</option>').join('')+'</select></label>'+
    '<label class="l">What is wrong?<textarea id="isTx" placeholder="Noise, leak, alarm, stoppage…">'+esc(it&&it.text||'')+'</textarea></label>'+
    '<div class="row" style="margin-top:6px"><button type="button" class="btn big cyan" id="isCancel">Cancel</button>'+(it?'<button type="button" class="btn big" id="isDel">Delete</button>':'')+'<button type="button" class="btn pri big" id="isSend">'+(it?'Save changes':'Send to maintenance')+'</button></div></div>';
   document.body.appendChild(w);
   $('#isCancel').onclick=endIssEdit;$('#isSend').onclick=sendIssue;if($('#isDel'))$('#isDel').onclick=delIssue;$('#isTx').focus();
 }
-function endIssEdit(){S.issEdit=null;const w=$('#issDlg');if(w)w.remove();}
+function endIssEdit(){S.issEdit=null;S.issArea=null;const w=$('#issDlg');if(w)w.remove();}
 async function delIssue(){
   const it=(S.areaIss||[]).find(x=>x.id===S.issEdit);
   if(!it||issLeft(it)<=0){toast('The edit time has passed.',true);endIssEdit();paintAreaIssues();return;}
@@ -3815,9 +3822,10 @@ async function delIssue(){
 async function sendIssue(){
   const tx=($('#isTx').value||'').trim();if(!tx){toast('Describe the problem first.',true);return;}
   const eq=$('#isEq').value,editing=S.issEdit?(S.areaIss||[]).find(i=>i.id===S.issEdit):null;
+  const areaId=editing?editing.area:S.issArea;
   if(S.issEdit&&(!editing||issLeft(editing)<=0)){toast('The edit time has passed.',true);endIssEdit();paintAreaIssues();return;}
   if(!editing){
-    const dup=(S.areaIss||[]).find(i=>i.area===S.areaId&&i.status==='open'&&i.equipment===eq);
+    const dup=(S.areaIss||[]).find(i=>i.area===areaId&&i.status==='open'&&i.equipment===eq);
     if(dup&&!await ask({title:'Already reported',msg:'"'+dup.equipment+'" already has an open request sent '+dlbl(dup.ts)+' by '+dup.by+': '+dup.text+'. Send another one?',ok:'Yes, send again'}))return;
   }
   const who=await ask({title:editing?'Save the changes?':'Send this problem report?',msg:eq+': '+tx,pw:true,ok:editing?'Yes, save changes':'Yes, send'});if(!who)return;
@@ -3827,7 +3835,7 @@ async function sendIssue(){
       await S.db.doc('issues/'+editing.id).update({equipment:eq,text:tx,edited:true,editedAt:new Date().toISOString()});
       endIssEdit();toast('Request updated.');
     }else{
-      await S.db.collection('issues').add({area:S.areaId,equipment:eq,text:tx,by:who.name,byId:who.id||null,ts:new Date().toISOString(),status:'open'});
+      await S.db.collection('issues').add({area:areaId,equipment:eq,text:tx,by:who.name,byId:who.id||null,ts:new Date().toISOString(),status:'open'});
       endIssEdit();toast('Sent to maintenance.');
     }
   }catch(e){toast(dbErr(e),true);}
