@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.23';
+const APP_V='V2.24';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
@@ -1836,14 +1836,18 @@ function paintPkList(id){
   const el=$('#pkr_'+id);if(!el||!S.pk)return;
   const d=S.pk.docs[id];
   if(d==null){el.innerHTML='<div class="empty">'+((S.db||S.pre)?'Loading…':'No database connection.')+'</div>';return;}
-  const all=entries(d),es=all.filter(x=>!(x.e&&x.e.ovr)).reverse(),gaps=gapOf(all),ro=pkRo();
-  /* Diff shown to the operator is the gap between pallet-finished times, not saved times, so it
-     gets its own local ordering/map here - kept local to packaging; the shared gapOf/ordMin used
-     by other areas (Raw materials, Press, etc.) are left untouched. */
+  const all=entries(d),gaps=gapOf(all),ro=pkRo();
+  /* Diff - and the row order itself - follow the gap/sequence between pallet-FINISHED times, not
+     saved times: a corrected finished time can land on the other side of the save-time key (e.g. a
+     pallet saved at 07:10 but finished at 06:59), so walking/display must use this local ordering,
+     not the raw save-time key order entries() itself sorts by. Kept local to packaging - the shared
+     gapOf/ordMin used by other areas (Raw materials, Press, etc.) are left untouched. */
   const finOrdMin=x=>{const ee=x.e||{};const base=ee.fin!=null?ee.fin:x.min;const off=ee.fin!=null?(ee.finDayOff||0):0;return om(base)+off*1440+(ee.gr?1440:0);};
-  const finGaps={};all.filter(x=>!(x.e&&(x.e.ovr||x.e.run===false))).forEach((x,i,arr)=>{if(i>0){const d=finOrdMin(x)-finOrdMin(arr[i-1]);if(d>=0)finGaps[x.k]=d;}});
+  const allByFin=all.slice().sort((a,b)=>finOrdMin(a)-finOrdMin(b));
+  const es=allByFin.filter(x=>!(x.e&&x.e.ovr)).reverse();
+  const finGaps={};allByFin.filter(x=>!(x.e&&(x.e.ovr||x.e.run===false))).forEach((x,i,arr)=>{if(i>0){const d=finOrdMin(x)-finOrdMin(arr[i-1]);if(d>=0)finGaps[x.k]=d;}});
   const pv=(()=>{try{const L=entries(S.pk.prev&&S.pk.prev[id]).filter(x=>x.e&&!x.e.ovr&&x.e.run!==false);return L.length?L[L.length-1]:null;}catch(e){return null;}})();
-  const firstRun=all.find(x=>x.e&&!x.e.ovr&&x.e.run!==false);
+  const firstRun=allByFin.find(x=>x.e&&!x.e.ovr&&x.e.run!==false);
   if(pv&&firstRun&&gaps[firstRun.k]==null){const g0=1440-ordMin(pv)+ordMin(firstRun);if(g0>=0&&g0<1440)gaps[firstRun.k]=g0;}
   if(pv&&firstRun&&finGaps[firstRun.k]==null){const g0f=1440-finOrdMin(pv)+finOrdMin(firstRun);if(g0f>=0&&g0f<1440)finGaps[firstRun.k]=g0f;}
   if(!es.length&&!pv){el.innerHTML='<div class="empty">No entries for '+esc(S.pk.date)+'.</div>';return;}
