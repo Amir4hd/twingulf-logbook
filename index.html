@@ -349,7 +349,7 @@ details.d>summary{cursor:pointer;font:600 20px var(--f-d);text-transform:upperca
 .rawcell.rawpair .fld{padding:0}
 .shbox{border:1px solid var(--line);border-radius:10px;margin:0 0 12px;overflow:hidden;background:var(--panel2,transparent)}.shbox:nth-of-type(odd){border-left:4px solid #4fa3d9}.shbox:nth-of-type(even){border-left:4px solid #e8a93d}.shhd{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;background:var(--panel,#0000);border-bottom:1px solid var(--line)}.shbox table{margin:0}
 .diebar .btn{white-space:nowrap}.diehead{flex:1;display:flex;justify-content:center;align-self:center}.diebar{display:flex;align-items:center;gap:12px;margin:0;padding:4px 4px}.diebox{margin:0 0 10px}.dieh{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.dbtns{display:flex;gap:6px;flex-wrap:wrap}.diecur{font:700 15px var(--f-d,inherit)}.dchip.over{background:var(--bad)}.dchip{display:inline-block;background:var(--ok);color:#fff;border-radius:999px;padding:1px 10px;font-weight:800}.dper{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.dp{border:1px solid var(--line);border-radius:8px;padding:3px 10px;font-size:14px}.dp.on{border-color:var(--ok)}
-.pkgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}.pkcol{min-width:0}.pkcol .rawcell{margin-bottom:8px}.pkpair{display:grid;grid-template-columns:1fr 1fr;gap:6px}.pkpair .rawcell{padding:6px}.pkpair .fld input,.pkpair .fld select{font-size:15px}.pkt .chip{font-size:10px;padding:1px 6px}.pkby{font-size:10px;font-weight:600}.pkdf{font-size:12px;color:var(--muted,#667);font-family:inherit}.pknew{background:#fff!important;color:#1d1400!important;border:2px solid #1d1400!important;font-weight:700;margin-left:8px;padding:2px 8px;min-height:0;height:26px;font-size:11px;text-transform:none;letter-spacing:0}.pkt td,.pkt th{padding:6px 4px;font-size:13px}
+.pkgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}.pkcol{min-width:0}.pkcol .rawcell{margin-bottom:8px}.pkpair{display:grid;grid-template-columns:1fr 1fr;gap:6px}.pkpair .rawcell{padding:6px}.pkpair .fld input,.pkpair .fld select{font-size:15px}.pkt .chip{font-size:10px;padding:1px 6px}.pkby{font-size:10px;font-weight:600}.pkby .lvb.rt{font-size:10px;height:16px;padding:0 6px;min-width:30px}.pkdf{font-size:12px;color:var(--muted,#667);font-family:inherit}.pknew{background:#fff!important;color:#1d1400!important;border:2px solid #1d1400!important;font-weight:700;margin-left:8px;padding:2px 8px;min-height:0;height:26px;font-size:11px;text-transform:none;letter-spacing:0}.pkt td,.pkt th{padding:6px 4px;font-size:13px}
 .rawh.mac{background:#e8a93d;color:#1d1400;border-color:#e8a93d}
 .rawh.spa{background:#4fa3d9;color:#001522;border-color:#4fa3d9}
 .pkhead{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;padding-top:12px;padding-bottom:12px}
@@ -519,7 +519,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 /* screen colours: device (follows tablet), time (light 07:00-19:00, dark at night), light, dark. Fully Kiosk always reports dark, so it starts on time. */
 const THEMES=['time','light','dark'];
-const APP_V='V2.30';
+const APP_V='V2.31';
 const themeLbl=()=>({time:'Auto',light:'Light',dark:'Dark'}[themeMode()]);
 const themeMode=()=>{const v=lsGet('plant.theme');return THEMES.indexOf(v)>=0?v:'time';};
 function applyTheme(){
