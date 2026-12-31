@@ -183,6 +183,20 @@
       }},
     can:async()=>true,isOwner:async()=>false};
   const downloads={save:async x=>{const b=new Blob([x.data],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=x.filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}};
+  // Small Firebase Storage wrapper for file attachments (e.g. a PDF attached to an admin message).
+  // path is a storage path like 'admin_msgs/m123456.pdf'. storage.rules gates who may write/delete.
+  const storage={
+    upload:async(path,file,onProgress)=>{
+      await signedIn();
+      if(!(window.firebase&&firebase.storage))throw new Error('File storage is not set up for this app yet.');
+      const ref=fbApp.storage().ref(path);
+      return new Promise((res,rej)=>{
+        const task=ref.put(file,{contentType:file.type||'application/pdf'});
+        task.on('state_changed',snap=>{if(onProgress)try{onProgress(snap.totalBytes?snap.bytesTransferred/snap.totalBytes:0);}catch(e){}},rej,async()=>{try{res(await task.snapshot.ref.getDownloadURL());}catch(e){rej(e);}});
+      });
+    },
+    remove:async path=>{try{await signedIn();if(window.firebase&&firebase.storage)await fbApp.storage().ref(path).delete();}catch(e){}}
+  };
   window.addEventListener('plant-write-error',e=>{const t=document.getElementById('toast');const m=(e.detail&&e.detail.code==='permission-denied')?'This account is not allowed to save that. Ask the admin.':'A saved entry could not be sent to the server.';if(t){t.className='toast bad';t.textContent=m;t.hidden=false;setTimeout(()=>{t.hidden=true},8000);}else alert(m);});
-  window.claude={use:async n=>{if(n==='db'){await signedIn();return db;}if(n==='user'){await signedIn();return user;}if(n==='downloads')return downloads;return null;}};
+  window.claude={use:async n=>{if(n==='db'){await signedIn();return db;}if(n==='user'){await signedIn();return user;}if(n==='downloads')return downloads;if(n==='storage')return storage;return null;}};
 })();

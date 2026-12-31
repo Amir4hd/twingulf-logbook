@@ -1,0 +1,21 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Mirrors the same checks used in firestore.rules: logistics storekeeper accounts are kept
+    // out, and "admin" means a uid listed in the admins/{uid} Firestore collection.
+    function isStoreEmail() { return request.auth != null && request.auth.token.email != null && request.auth.token.email.lower().matches('store.*@.*'); }
+    function signedIn() { return request.auth != null && !isStoreEmail(); }
+    function isAdmin() { return signedIn() && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)); }
+
+    // Files attached to an Admin > Messages card (e.g. a rules PDF pinned to a tablet). Any signed-in
+    // tablet/account can read one (to view it in-app); only the admin can upload or remove one.
+    match /admin_msgs/{fileName} {
+      allow read: if signedIn();
+      allow write: if isAdmin() && request.resource.size < 15 * 1024 * 1024 && request.resource.contentType == 'application/pdf';
+      allow delete: if isAdmin();
+    }
+
+    // Everything else in the bucket stays closed until a feature explicitly needs it.
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}
